@@ -289,6 +289,8 @@ test("Firebase Google sign-in verifies tokens and keeps owner access separate", 
     apiKey:"test-public-api-key",
     authDomain:`${projectId}.firebaseapp.com`,
     projectId,
+    storageBucket:`${projectId}.firebasestorage.app`,
+    messagingSenderId:"123456789",
     appId:"1:123456789:web:abcdef"
   };
   const identities = new Map([
@@ -338,7 +340,14 @@ test("Firebase Google sign-in verifies tokens and keeps owner access separate", 
     const config = await request(firebaseApp).get("/api/auth/firebase/config").expect(200);
     assert.equal(config.body.enabled, true);
     assert.equal(config.body.config.projectId, projectId);
-    assert.deepEqual(Object.keys(config.body.config).sort(), ["apiKey", "appId", "authDomain", "projectId"]);
+    assert.deepEqual(Object.keys(config.body.config).sort(), [
+      "apiKey",
+      "appId",
+      "authDomain",
+      "messagingSenderId",
+      "projectId",
+      "storageBucket"
+    ]);
 
     const unverifiedAgent = request.agent(firebaseApp);
     let token = await csrf(unverifiedAgent);
