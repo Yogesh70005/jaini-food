@@ -13,6 +13,7 @@ const { rateLimit } = require("express-rate-limit");
 const cors = require("cors");
 const multer = require("multer");
 const bcrypt = require("bcryptjs");
+const nodemailer = require("nodemailer");
 const { z } = require("zod");
 const { initializeDatabase } = require("./db");
 
@@ -24,7 +25,6 @@ async function createApp(options = {}) {
   const sessionSecret = options.sessionSecret || process.env.SESSION_SECRET || (production ? null : crypto.randomBytes(32).toString("hex"));
   const ownerEmail = options.ownerEmail || process.env.OWNER_EMAIL;
   const ownerPassword = options.ownerPassword || process.env.OWNER_PASSWORD;
-  const ownerSignupCode = options.ownerSignupCode || process.env.OWNER_SIGNUP_CODE;
 
   if (!sessionSecret) throw new Error("SESSION_SECRET is required in production.");
   if (!ownerEmail || !ownerPassword) throw new Error("OWNER_EMAIL and OWNER_PASSWORD are required.");
@@ -47,8 +47,9 @@ async function createApp(options = {}) {
   app.set("trust proxy", production ? 1 : false);
   app.locals.db = db;
 
-  const allowedOrigin = options.origin || process.env.APP_ORIGIN || "http://localhost:3000";
-  const allowedOrigins = new Set(allowedOrigin.split(",").map(value => value.trim()).filter(Boolean));
+  const appOrigin = options.origin || process.env.APP_ORIGIN || "http://localhost:3000";
+  const appBaseOrigin = appOrigin.split(",")[0].trim();
+  const allowedOrigins = new Set(appOrigin.split(",").map(value => value.trim()).filter(Boolean));
 
   app.use(helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" },
@@ -91,7 +92,7 @@ async function createApp(options = {}) {
     cookie: {
       httpOnly: true,
       secure: production,
-      sameSite: "strict",
+      sameSite: "lax",
       maxAge: 1000 * 60 * 60 * 8
     }
   }));
@@ -188,14 +189,10 @@ async function createApp(options = {}) {
       const schema = z.object({
         name: z.string().trim().min(2).max(60),
         email: z.string().trim().email().max(120).transform(value => value.toLowerCase()),
-        password: z.string().min(8).max(72),
-        inviteCode: z.string().min(8).max(100)
+        password: z.string().min(8).max(72)
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: "Invalid admin registration details." });
-      if (!ownerSignupCode || parsed.data.inviteCode !== ownerSignupCode) {
-        return res.status(403).json({ error: "The owner invite code is incorrect." });
-      }
       const existing = await db.prepare("SELECT id FROM users WHERE email = ?").get(parsed.data.email);
       if (existing) return res.status(409).json({ error: "An account with this email already exists." });
       const result = await db.prepare(`
@@ -214,6 +211,193 @@ async function createApp(options = {}) {
     } catch (error) {
       next(error);
     }
+  });
+
+  function oauthConfig(provider) {
+    if (provider === "google") {
+      return {
+        clientId: process.env.GOOGLE_CLIENT_ID,
+        clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+        authUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+        tokenUrl: "https://oauth2.googleapis.com/token",
+        userUrl: "https://openidconnect.googleapis.com/v1/userinfo",
+        scope: "openid email profile"
+      };
+    }
+    if (provider === "github") {
+      return {
+        clientId: process.env.GITHUB_CLIENT_ID,
+        clientSecret: process.env.GITHUB_CLIENT_SECRET,
+        authUrl: "https://github.com/login/oauth/authorize",
+        tokenUrl: "https://github.com/login/oauth/access_token",
+        userUrl: "https://api.github.com/user",
+        scope: "read:user user:email"
+      };
+    }
+    return null;
+  }
+
+  async function oauthProfile(provider, accessToken) {
+    const config = oauthConfig(provider);
+    const headers = { Authorization:`Bearer ${accessToken}`, Accept:"application/json", "User-Agent":"Jaini-Food-App" };
+    const userResponse = await fetch(config.userUrl, { headers });
+    if (!userResponse.ok) throw new Error("Unable to read the provider profile.");
+    const profile = await userResponse.json();
+    let email = profile.email;
+    if (provider === "github" && !email) {
+      const emailResponse = await fetch("https://api.github.com/user/emails", { headers });
+      if (emailResponse.ok) {
+        const emails = await emailResponse.json();
+        email = emails.find(item => item.primary && item.verified)?.email || emails.find(item => item.verified)?.email;
+      }
+    }
+    if (!email) throw new Error("The provider account does not expose a verified email.");
+    return {
+      providerId: String(profile.sub || profile.id),
+      email: email.toLowerCase(),
+      name: profile.name || profile.login || "Jaini Food User"
+    };
+  }
+
+  async function authenticateOAuth(provider, profile, intent) {
+    const linked = await db.prepare(`
+      SELECT u.id, u.name, u.email, u.role
+      FROM provider_accounts p JOIN users u ON u.id=p.user_id
+      WHERE p.provider=? AND p.provider_user_id=?
+    `).get(provider, profile.providerId);
+    let user = linked;
+    if (!user) {
+      user = await db.prepare("SELECT id, name, email, role FROM users WHERE email=?").get(profile.email);
+      if (user) {
+        await db.prepare(`
+          INSERT INTO provider_accounts(provider, provider_user_id, user_id)
+          VALUES (?, ?, ?) ON CONFLICT(provider, provider_user_id) DO NOTHING
+        `).run(provider, profile.providerId, user.id);
+      } else {
+        if (intent === "owner") throw new Error("No owner account matches this provider email.");
+        const result = await db.prepare(`
+          INSERT INTO users(name, email, password_hash, role)
+          VALUES (?, ?, ?, 'customer') RETURNING id
+        `).run(profile.name, profile.email, bcrypt.hashSync(crypto.randomBytes(32).toString("hex"), 12));
+        user = { id:Number(result.lastInsertRowid), name:profile.name, email:profile.email, role:"customer" };
+        await db.prepare(`
+          INSERT INTO provider_accounts(provider, provider_user_id, user_id)
+          VALUES (?, ?, ?)
+        `).run(provider, profile.providerId, user.id);
+      }
+    }
+    if (intent === "owner" && user.role !== "owner") {
+      throw new Error("This provider account does not have owner access.");
+    }
+    return user;
+  }
+
+  app.get("/api/auth/oauth/:provider/start", (req, res) => {
+    const provider = req.params.provider;
+    const config = oauthConfig(provider);
+    const intent = req.query.role === "owner" ? "owner" : "customer";
+    if (!config?.clientId) return res.status(503).send("OAuth provider is not configured.");
+    const state = crypto.randomBytes(32).toString("hex");
+    req.session.oauthState = state;
+    req.session.oauthIntent = intent;
+    const redirectUri = `${appBaseOrigin}/api/auth/oauth/${provider}/callback`;
+    const params = new URLSearchParams({
+      client_id:config.clientId,
+      redirect_uri:redirectUri,
+      response_type:"code",
+      scope:config.scope,
+      state
+    });
+    if (provider === "google") params.set("prompt", "select_account");
+    res.redirect(`${config.authUrl}?${params}`);
+  });
+
+  app.get("/api/auth/oauth/:provider/callback", async (req, res, next) => {
+    try {
+      const provider = req.params.provider;
+      const config = oauthConfig(provider);
+      if (!config?.clientId || !config.clientSecret) return res.status(503).send("OAuth provider is not configured.");
+      if (!req.query.state || req.query.state !== req.session.oauthState) return res.status(400).send("Invalid OAuth state.");
+      if (!req.query.code) return res.status(400).send("OAuth authorization was not completed.");
+      const redirectUri = `${appBaseOrigin}/api/auth/oauth/${provider}/callback`;
+      const tokenResponse = await fetch(config.tokenUrl, {
+        method:"POST",
+        headers:{ Accept:"application/json", "Content-Type":"application/x-www-form-urlencoded" },
+        body:new URLSearchParams({
+          client_id:config.clientId,
+          client_secret:config.clientSecret,
+          code:req.query.code,
+          redirect_uri:redirectUri,
+          grant_type:"authorization_code"
+        })
+      });
+      const tokenData = await tokenResponse.json();
+      if (!tokenData.access_token) throw new Error("OAuth provider rejected the authorization.");
+      const profile = await oauthProfile(provider, tokenData.access_token);
+      const intent = req.session.oauthIntent || "customer";
+      const user = await authenticateOAuth(provider, profile, intent);
+      req.session.regenerate(error => {
+        if (error) return next(error);
+        req.session.userId = user.id;
+        req.session.csrfToken = crypto.randomBytes(32).toString("hex");
+        res.redirect(intent === "owner" ? "/admin" : "/account");
+      });
+    } catch (error) {
+      res.redirect(`/login?oauth_error=${encodeURIComponent(error.message)}`);
+    }
+  });
+
+  app.post("/api/auth/forgot-password", authLimiter, async (req, res) => {
+    const schema = z.object({ email:z.string().trim().email().max(120).transform(value => value.toLowerCase()) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Enter a valid email." });
+    const user = await db.prepare("SELECT id FROM users WHERE email=?").get(parsed.data.email);
+    if (user) {
+      const token = crypto.randomBytes(32).toString("hex");
+      const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+      await db.prepare(`
+        INSERT INTO password_reset_tokens(user_id, token_hash, expires_at)
+        VALUES (?, ?, NOW() + INTERVAL '30 minutes')
+      `).run(user.id, tokenHash);
+      const resetUrl = `${appBaseOrigin}/reset-password?token=${token}`;
+      if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+        const transporter = nodemailer.createTransport({
+          host:process.env.SMTP_HOST,
+          port:Number(process.env.SMTP_PORT || 587),
+          secure:String(process.env.SMTP_SECURE || "false").toLowerCase() === "true",
+          auth:{ user:process.env.SMTP_USER, pass:process.env.SMTP_PASS }
+        });
+        await transporter.sendMail({
+          from:process.env.MAIL_FROM || "Jaini Food <no-reply@example.com>",
+          to:parsed.data.email,
+          subject:"Reset your Jaini Food password",
+          text:`Reset your password: ${resetUrl}`,
+          html:`<p>Reset your Jaini Food password:</p><p><a href="${resetUrl}">${resetUrl}</a></p>`
+        });
+      } else if (!production) {
+        console.log(`Development password reset link: ${resetUrl}`);
+      }
+    }
+    res.json({ ok:true, message:"If the account exists, password reset instructions have been sent." });
+  });
+
+  app.post("/api/auth/reset-password", authLimiter, async (req, res) => {
+    const schema = z.object({ token:z.string().min(40).max(100), password:z.string().min(8).max(72) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid reset details." });
+    const tokenHash = crypto.createHash("sha256").update(parsed.data.token).digest("hex");
+    const reset = await db.prepare(`
+      SELECT user_id FROM password_reset_tokens
+      WHERE token_hash=? AND used_at IS NULL AND expires_at > NOW()
+    `).get(tokenHash);
+    if (!reset) return res.status(400).json({ error: "Reset link is invalid or expired." });
+    await db.transaction(async tx => {
+      await tx.prepare("UPDATE users SET password_hash=? WHERE id=?")
+        .run(bcrypt.hashSync(parsed.data.password, 12), reset.user_id);
+      await tx.prepare("UPDATE password_reset_tokens SET used_at=NOW() WHERE token_hash=?")
+        .run(tokenHash);
+    });
+    res.json({ ok:true });
   });
 
   app.post("/api/auth/login", authLimiter, async (req, res, next) => {

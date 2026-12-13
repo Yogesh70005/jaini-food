@@ -19,7 +19,7 @@ A mobile-first, responsive cafe website for Jaini Food in Nimbahera. The project
 
 1. Install Node.js 20 or newer.
 2. Copy `.env.example` to `.env`.
-3. Set `SESSION_SECRET`, `OWNER_EMAIL`, `OWNER_PASSWORD`, `OWNER_SIGNUP_CODE`, `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD`.
+3. Set `SESSION_SECRET`, `OWNER_EMAIL`, `OWNER_PASSWORD`, `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, OAuth client credentials and SMTP settings.
 4. Run:
 
 ```text
@@ -58,7 +58,9 @@ The owner account is created from `OWNER_EMAIL` and `OWNER_PASSWORD`. It can sig
 - Update order statuses
 - Confirm or cancel reservation requests
 
-Additional admin accounts can be created from `/admin?mode=register`. The form requires `OWNER_SIGNUP_CODE`, so a normal customer cannot create an owner account.
+Additional admin accounts can be created from `/admin?mode=register`. Customer and admin login pages also include Google and GitHub OAuth buttons.
+
+Password reset emails require `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` and `MAIL_FROM`.
 
 Customer registration always creates a `customer` role. Privileged roles cannot be assigned by a customer.
 

@@ -16,7 +16,6 @@ before(async () => {
     sessionSecret: "test-session-secret-that-is-long-enough",
     ownerEmail: "owner@example.test",
     ownerPassword: "OwnerPassword123!",
-    ownerSignupCode: "TestOwnerInvite123!",
     origin: "http://localhost"
   });
 });
@@ -79,32 +78,36 @@ test("customer cannot create dishes and owner can manage dishes", async () => {
     .expect(200);
 });
 
-test("admin registration requires the owner invite code", async () => {
+test("admin registration creates an owner account without an invite code", async () => {
   const owner = request.agent(app);
   let token = await csrf(owner);
-  await owner.post("/api/auth/admin-register")
-    .set("Origin", "http://localhost")
-    .set("X-CSRF-Token", token)
-    .send({
-      name:"Second Owner",
-      email:`second-owner-${suffix}@example.test`,
-      password:"SecondOwnerPass123!",
-      inviteCode:"wrong-code"
-    })
-    .expect(403);
-
-  token = await csrf(owner);
   const created = await owner.post("/api/auth/admin-register")
     .set("Origin", "http://localhost")
     .set("X-CSRF-Token", token)
     .send({
       name:"Second Owner",
       email:`second-owner-${suffix}@example.test`,
-      password:"SecondOwnerPass123!",
-      inviteCode:"TestOwnerInvite123!"
+      password:"SecondOwnerPass123!"
     })
     .expect(201);
   assert.equal(created.body.user.role, "owner");
+});
+
+test("forgot-password returns a generic response and rejects invalid reset links", async () => {
+  const customer = request.agent(app);
+  let token = await csrf(customer);
+  await customer.post("/api/auth/forgot-password")
+    .set("Origin", "http://localhost")
+    .set("X-CSRF-Token", token)
+    .send({ email:`missing-${suffix}@example.test` })
+    .expect(200);
+
+  token = await csrf(customer);
+  await customer.post("/api/auth/reset-password")
+    .set("Origin", "http://localhost")
+    .set("X-CSRF-Token", token)
+    .send({ token:"invalid-reset-token-value", password:"NewPassword123!" })
+    .expect(400);
 });
 
 test("customer reviews and server-calculated checkout are enforced", async () => {

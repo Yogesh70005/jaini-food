@@ -21,6 +21,17 @@
             <label class="field">Email<input type="email" name="email" autocomplete="email" required maxlength="120"></label>
             <label class="field">Password<input type="password" name="password" autocomplete="current-password" required minlength="8" maxlength="72"></label>
             <p class="form-error" id="loginError" role="alert"></p><button class="button button-dark button-full" type="submit">Sign in</button>
+            <button class="text-link forgot-link" type="button" data-forgot-password>Forgot password?</button>
+            <div class="oauth-buttons">
+              <a class="button button-ghost button-full" href="/api/auth/oauth/google/start?role=customer">Continue with Google</a>
+              <a class="button button-ghost button-full" href="/api/auth/oauth/github/start?role=customer">Continue with GitHub</a>
+            </div>
+          </form>
+          <form id="forgotPasswordForm" hidden>
+            <label class="field">Account email<input type="email" name="email" autocomplete="email" required maxlength="120"></label>
+            <p class="form-error" id="forgotPasswordError" role="alert"></p>
+            <button class="button button-dark button-full" type="submit">Send reset link</button>
+            <button class="text-link forgot-link" type="button" data-back-login>Back to sign in</button>
           </form>
           <form id="registerForm" hidden>
             <label class="field">Name<input type="text" name="name" autocomplete="name" required minlength="2" maxlength="60"></label>

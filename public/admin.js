@@ -11,6 +11,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
     qs("#ownerLoginForm").hidden = mode !== "login";
     qs("#ownerRegisterForm").hidden = mode !== "register";
+    qs("#ownerForgotPasswordForm").hidden = true;
+    qs("#ownerForgotPasswordForm").hidden = true;
+  }
+
+  function setAdminForgotMode(forgot) {
+    qs("#ownerLoginForm").hidden = forgot;
+    qs("#ownerRegisterForm").hidden = true;
+    qs("#ownerForgotPasswordForm").hidden = !forgot;
   }
 
   const requestedMode = new URLSearchParams(location.search).get("mode");
@@ -79,9 +87,25 @@ document.addEventListener("DOMContentLoaded", async () => {
         body:JSON.stringify({
           name:data.get("name"),
           email:data.get("email"),
-          password:data.get("password"),
-          inviteCode:data.get("inviteCode")
+          password:data.get("password")
         })
+      });
+
+      qs("[data-admin-forgot]").addEventListener("click", () => setAdminForgotMode(true));
+      qs("[data-admin-back-login]").addEventListener("click", () => setAdminForgotMode(false));
+      qs("#ownerForgotPasswordForm").addEventListener("submit", async event => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        try {
+          await api("/api/auth/forgot-password", {
+            method:"POST",
+            body:JSON.stringify({ email:data.get("email") })
+          });
+          showToast("If that account exists, reset instructions were sent.");
+          setAdminForgotMode(false);
+        } catch (error) {
+          qs("#ownerForgotError").textContent = error.message;
+        }
       });
       state.user = result.user;
       state.csrf = result.csrfToken;

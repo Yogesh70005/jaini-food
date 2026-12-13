@@ -47,6 +47,8 @@ img{display:block;max-width:100%}
 .login-choice p:not(.eyebrow){max-width:540px;margin:25px 0 30px;color:var(--muted)}
 .login-choice-owner p:not(.eyebrow){color:#c9d8d1}
 .choice-actions{display:flex;flex-wrap:wrap;gap:10px}
+.forgot-link{margin-top:12px;border:0;background:transparent;cursor:pointer;color:var(--orange)}
+.oauth-buttons{display:grid;gap:8px;margin-top:18px}
 
 .site-header{position:fixed;z-index:50;top:0;left:0;right:0;height:86px;background:rgba(243,238,226,.94);border-bottom:1px solid transparent;transition:.28s;backdrop-filter:blur(18px)}
 .site-header.scrolled{height:72px;border-color:var(--line)}

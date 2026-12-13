@@ -199,10 +199,29 @@ async function initializeDatabase(options = {}) {
         expires BIGINT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS provider_accounts (
+        provider VARCHAR(20) NOT NULL,
+        provider_user_id TEXT NOT NULL,
+        user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY(provider, provider_user_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        id BIGSERIAL PRIMARY KEY,
+        user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        expires_at TIMESTAMPTZ NOT NULL,
+        used_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
       CREATE INDEX IF NOT EXISTS idx_dishes_category ON dishes(category);
       CREATE INDEX IF NOT EXISTS idx_reviews_dish ON reviews(dish_id);
       CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
       CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires);
+      CREATE INDEX IF NOT EXISTS idx_provider_accounts_user ON provider_accounts(user_id);
+      CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id);
     `);
 
     const ownerEmailValue = options.ownerEmail || process.env.OWNER_EMAIL;

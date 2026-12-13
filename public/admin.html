@@ -20,12 +20,22 @@
       <label class="field">Password<input type="password" name="password" autocomplete="current-password" required minlength="8"></label>
       <p class="form-error" id="ownerLoginError" role="alert"></p>
       <button class="button button-dark button-full" type="submit">Open admin system</button>
+      <button class="text-link forgot-link" type="button" data-admin-forgot>Forgot password?</button>
+      <div class="oauth-buttons">
+        <a class="button button-ghost button-full" href="/api/auth/oauth/google/start?role=owner">Continue with Google</a>
+        <a class="button button-ghost button-full" href="/api/auth/oauth/github/start?role=owner">Continue with GitHub</a>
+      </div>
+    </form>
+    <form id="ownerForgotPasswordForm" hidden>
+      <label class="field">Owner email<input type="email" name="email" autocomplete="email" required maxlength="120"></label>
+      <p class="form-error" id="ownerForgotError" role="alert"></p>
+      <button class="button button-dark button-full" type="submit">Send reset link</button>
+      <button class="text-link forgot-link" type="button" data-admin-back-login>Back to sign in</button>
     </form>
     <form id="ownerRegisterForm" hidden>
       <label class="field">Admin name<input type="text" name="name" autocomplete="name" required minlength="2" maxlength="60"></label>
       <label class="field">Admin email<input type="email" name="email" autocomplete="email" required maxlength="120"></label>
       <label class="field">Password<input type="password" name="password" autocomplete="new-password" required minlength="8" maxlength="72"></label>
-      <label class="field">Owner invite code<input type="password" name="inviteCode" autocomplete="off" required maxlength="100"></label>
       <p class="form-error" id="ownerRegisterError" role="alert"></p>
       <button class="button button-dark button-full" type="submit">Create admin account</button>
     </form>
