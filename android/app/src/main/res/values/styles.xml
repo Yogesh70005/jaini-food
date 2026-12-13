@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.JainiFood" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#12372A</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">#F4EFE4</item>
+        <item name="android:navigationBarColor">#F4EFE4</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

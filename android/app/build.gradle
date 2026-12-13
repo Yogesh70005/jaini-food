@@ -1,0 +1,67 @@
+plugins {
+    id "com.android.application"
+}
+
+def releaseSigningProperties = new Properties()
+def releaseSigningPropertiesFile = rootProject.file("keystore.properties")
+if (releaseSigningPropertiesFile.exists()) {
+    releaseSigningPropertiesFile.withInputStream { releaseSigningProperties.load(it) }
+}
+
+def hasReleaseSigning = ["storeFile", "storePassword", "keyAlias", "keyPassword"]
+        .every { releaseSigningProperties.getProperty(it)?.trim() }
+
+android {
+    namespace "com.jainifood.app"
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "com.jainifood.app"
+        minSdk 23
+        targetSdk 36
+        versionCode 1
+        versionName "1.0.0"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile rootProject.file(releaseSigningProperties.getProperty("storeFile"))
+                storePassword releaseSigningProperties.getProperty("storePassword")
+                keyAlias releaseSigningProperties.getProperty("keyAlias")
+                keyPassword releaseSigningProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation "androidx.browser:browser:1.8.0"
+}
+
+tasks.register("validateReleaseSigning") {
+    doLast {
+        if (!hasReleaseSigning) {
+            throw new GradleException(
+                    "Release signing is not configured. Create android/keystore.properties; see android/README.md."
+            )
+        }
+
+        def keystore = rootProject.file(releaseSigningProperties.getProperty("storeFile"))
+        if (!keystore.isFile()) {
+            throw new GradleException("The release keystore does not exist: ${keystore}")
+        }
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn("validateReleaseSigning")
+}

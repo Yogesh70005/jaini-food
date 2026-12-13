@@ -193,7 +193,7 @@ const BrewAndBite = (() => {
         <div class="container">
           <div class="footer-grid">
             <div><a class="brand" href="/"><span class="brand-mark">JF</span><span><strong data-setting="cafe_name">Jaini Food</strong><small>Cafe · Nimbahera</small></span></a><p data-setting="tagline"></p></div>
-            <div><h3>Explore</h3><a href="/menu">Menu</a><a href="/about">About</a><a href="/gallery">Gallery</a><a href="/login">Login</a></div>
+            <div><h3>Explore</h3><a href="/menu">Menu</a><a href="/about">About</a><a href="/gallery">Gallery</a><a href="/login">Login</a><a href="/privacy">Privacy</a></div>
             <div><h3>Visit</h3><a href="/reservation">Reserve a table</a><a data-setting-href="whatsapp" data-href-prefix="https://wa.me/" href="#">WhatsApp</a><a data-setting-href="phone" data-href-prefix="tel:" href="#">Call us</a></div>
             <div><h3>Hours</h3><span data-setting="opening_hours"></span><span data-setting="address"></span></div>
           </div>
@@ -252,6 +252,17 @@ const BrewAndBite = (() => {
     cartTotal, renderCartCount, initCommon
   };
 })();
+
+document.addEventListener("click", event => {
+  const toggle = event.target.closest("[data-password-toggle]");
+  if (!toggle) return;
+  const input = document.getElementById(toggle.dataset.passwordToggle);
+  if (!input) return;
+  const showing = input.type === "password";
+  input.type = showing ? "text" : "password";
+  toggle.textContent = showing ? "Hide" : "Show";
+  toggle.setAttribute("aria-pressed", String(showing));
+});
 
 window.BrewAndBite = BrewAndBite;
 document.addEventListener("DOMContentLoaded", BrewAndBite.initCommon);

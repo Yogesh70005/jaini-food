@@ -1,11 +1,25 @@
 {
   "name": "Jaini Food",
   "short_name": "Jaini Food",
+  "description": "Order food, browse the menu, and reserve a table at Jaini Food in Nimbahera.",
+  "id": "/",
+  "scope": "/",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f4efe4",
   "theme_color": "#12372a",
-  "icons":[
-    {"src":"/images/dish-placeholder.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}
+  "icons": [
+    {
+      "src": "/images/app-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/images/app-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
   ]
 }

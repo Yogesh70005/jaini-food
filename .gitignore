@@ -3,3 +3,13 @@ data/
 uploads/
 node_modules/
 *.log
+android/.gradle/
+android/.idea/
+android/build/
+android/local.properties
+android/keystore.properties
+android/app/build/
+android/gradle/gradle-daemon-jvm.properties
+android/*.p12
+*.jks
+*.keystore

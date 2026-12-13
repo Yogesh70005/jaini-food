@@ -16,6 +16,8 @@ const bcrypt = require("bcryptjs");
 const nodemailer = require("nodemailer");
 const { z } = require("zod");
 const { initializeDatabase } = require("./db");
+const { cert: firebaseAdminCert, initializeApp: initializeFirebaseAdminApp } = require("firebase-admin/app");
+const { getAuth: getFirebaseAdminAuth } = require("firebase-admin/auth");
 
 const PUBLIC_DIR = path.join(__dirname, "public");
 const UPLOAD_DIR = path.join(__dirname, "uploads");
@@ -50,19 +52,68 @@ async function createApp(options = {}) {
   const appOrigin = options.origin || process.env.APP_ORIGIN || "http://localhost:3000";
   const appBaseOrigin = appOrigin.split(",")[0].trim();
   const allowedOrigins = new Set(appOrigin.split(",").map(value => value.trim()).filter(Boolean));
+  const firebaseWebConfig = options.firebaseWebConfig || {
+    apiKey:process.env.FIREBASE_API_KEY,
+    authDomain:process.env.FIREBASE_AUTH_DOMAIN,
+    projectId:process.env.FIREBASE_PROJECT_ID,
+    appId:process.env.FIREBASE_APP_ID
+  };
+  const firebaseWebConfigured = ["apiKey", "authDomain", "projectId", "appId"]
+    .every(key => typeof firebaseWebConfig[key] === "string" && firebaseWebConfig[key].trim());
+  const firebaseClientEmail = process.env.FIREBASE_CLIENT_EMAIL;
+  const firebasePrivateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n");
+  const firebaseAdminConfigured = Boolean(firebaseWebConfig.projectId && firebaseClientEmail && firebasePrivateKey);
+  let firebaseAuthVerifier = options.firebaseAuthVerifier || null;
+  if (!firebaseAuthVerifier && firebaseAdminConfigured) {
+    const firebaseApp = initializeFirebaseAdminApp({
+      credential:firebaseAdminCert({
+        projectId:firebaseWebConfig.projectId,
+        clientEmail:firebaseClientEmail,
+        privateKey:firebasePrivateKey
+      }),
+      projectId:firebaseWebConfig.projectId
+    }, `jaini-food-${crypto.randomBytes(8).toString("hex")}`);
+    firebaseAuthVerifier = getFirebaseAdminAuth(firebaseApp);
+  }
+  const firebaseAuthEnabled = firebaseWebConfigured && Boolean(firebaseAuthVerifier);
+  if (firebaseWebConfigured !== Boolean(firebaseAuthVerifier)
+    || ((firebaseClientEmail || firebasePrivateKey) && !firebaseAdminConfigured)) {
+    console.error("Firebase Google sign-in is disabled because its configuration is incomplete.");
+  }
+  const mailUser = process.env.GMAIL_USER || process.env.SMTP_USER;
+  const mailPassword = process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
+  const smtpHost = process.env.SMTP_HOST || "smtp.gmail.com";
+  const smtpPort = Number(process.env.SMTP_PORT || 587);
+  const smtpSecure = String(process.env.SMTP_SECURE || "false").toLowerCase() === "true";
+  const smtpConfigured = Boolean(options.deliverEmail || (mailUser && mailPassword));
+  const assetLinkFingerprints = String(
+    options.androidAssetLinksFingerprints ?? process.env.ANDROID_ASSET_LINKS_SHA256_FINGERPRINT ?? ""
+  ).split(",").map(value => value.trim().toUpperCase()).filter(Boolean);
+  if (assetLinkFingerprints.some(value => !/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(value))) {
+    throw new Error("ANDROID_ASSET_LINKS_SHA256_FINGERPRINT must contain colon-separated SHA-256 certificate fingerprints.");
+  }
+  const otpResendCooldownSeconds = options.otpResendCooldownSeconds ?? 60;
+  const emailOtpRequired = options.emailOtpRequired ?? (
+    String(process.env.EMAIL_OTP_REQUIRED || "true").toLowerCase() === "true"
+  );
 
   app.use(helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" },
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'"],
+        scriptSrc: ["'self'", "https://www.gstatic.com"],
         styleSrc: ["'self'"],
         imgSrc: ["'self'", "data:", "blob:", "https:"],
-        connectSrc: ["'self'"],
+        connectSrc: [
+          "'self'",
+          "https://identitytoolkit.googleapis.com",
+          "https://securetoken.googleapis.com",
+          "https://www.googleapis.com"
+        ],
         fontSrc: ["'self'"],
         objectSrc: ["'none'"],
-        frameSrc: ["'none'"],
+        frameSrc: ["'self'", "https://*.firebaseapp.com", "https://accounts.google.com"],
         baseUri: ["'self'"],
         formAction: ["'self'"]
       }
@@ -148,6 +199,128 @@ async function createApp(options = {}) {
     next();
   }
 
+  function emailLayout(title, content) {
+    return `<!doctype html><html lang="en"><body style="margin:0;background:#f4f0e8;color:#24342d;font-family:Arial,sans-serif">
+      <div style="max-width:560px;margin:32px auto;padding:32px;background:#fff">
+        <p style="margin:0 0 24px;color:#8b6a42;font-size:12px;letter-spacing:2px;text-transform:uppercase">Jaini Food · Nimbahera</p>
+        <h1 style="margin:0 0 20px;font-family:Georgia,serif;font-size:30px;font-weight:400">${title}</h1>
+        <div style="font-size:16px;line-height:1.6">${content}</div>
+        <p style="margin:28px 0 0;padding-top:16px;border-top:1px solid #e8e2d8;color:#6b716c;font-size:12px">If you did not request this, you can safely ignore this email.</p>
+      </div>
+    </body></html>`;
+  }
+
+  async function sendEmail(message) {
+    if (typeof options.deliverEmail === "function") return options.deliverEmail(message);
+    const transporter = nodemailer.createTransport({
+      host:smtpHost,
+      port:smtpPort,
+      secure:smtpSecure,
+      auth:{ user:mailUser, pass:mailPassword }
+    });
+    return transporter.sendMail(message);
+  }
+
+  function mailFrom() {
+    return process.env.MAIL_FROM || `Jaini Food <${mailUser}>`;
+  }
+
+  function createOtpEmail(code, purpose) {
+    const title = purpose === "registration" ? "Verify your email" : "Your sign-in code";
+    const subject = purpose === "registration" ? "Verify your Jaini Food account" : "Your Jaini Food sign-in code";
+    const text = `Your Jaini Food verification code is ${code}. It expires in 5 minutes. If you did not request this, ignore this email.`;
+    const html = emailLayout(title, `
+      <p>Use this one-time code to ${purpose === "registration" ? "verify your email and finish creating your account" : "finish signing in"}:</p>
+      <p style="margin:24px 0;padding:16px;background:#f4f0e8;text-align:center;font-size:30px;letter-spacing:8px;font-weight:bold">${code}</p>
+      <p>This code expires in 5 minutes and can be used once. Never share it with anyone.</p>
+    `);
+    return { subject, text, html };
+  }
+
+  function otpCodeHash(code) {
+    return crypto.createHmac("sha256", sessionSecret).update(code).digest("hex");
+  }
+
+  async function sendOtpEmail(email, code, purpose) {
+    const content = createOtpEmail(code, purpose);
+    await sendEmail({ from:mailFrom(), to:email, ...content });
+  }
+
+  async function issueEmailOtp({ purpose, userId = null, email, name = null, passwordHash = null, pendingRole = "customer" }) {
+    if (!smtpConfigured) {
+      const error = new Error("Email verification is not configured.");
+      error.status = 503;
+      throw error;
+    }
+
+    const challengeId = crypto.randomBytes(24).toString("hex");
+    const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
+    const codeHash = otpCodeHash(code);
+    const created = await db.transaction(async tx => {
+      await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get(email);
+      const latest = await tx.prepare(`
+        SELECT last_sent_at
+        FROM email_otp_challenges
+        WHERE email=? AND used_at IS NULL AND expires_at>NOW() AND attempts<5
+        ORDER BY last_sent_at DESC
+        LIMIT 1
+      `).get(email);
+      if (latest) {
+        const seconds = Math.floor((Date.now() - new Date(latest.last_sent_at).getTime()) / 1000);
+        if (seconds < otpResendCooldownSeconds) {
+          return { retryAfterSeconds:otpResendCooldownSeconds - Math.max(0, seconds) };
+        }
+      }
+      await tx.prepare("DELETE FROM email_otp_challenges WHERE email=? AND purpose=? AND used_at IS NULL").run(email, purpose);
+      await tx.prepare("DELETE FROM email_otp_challenges WHERE expires_at < NOW() - INTERVAL '1 day'").run();
+      await tx.prepare(`
+        INSERT INTO email_otp_challenges(
+          id, purpose, pending_role, user_id, email, pending_name, pending_password_hash, code_hash, expires_at, last_sent_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW() + INTERVAL '5 minutes', NOW())
+      `).run(challengeId, purpose, pendingRole, userId, email, name, passwordHash, codeHash);
+      return { id:challengeId };
+    });
+    if (created.retryAfterSeconds) return created;
+
+    try {
+      await sendOtpEmail(email, code, purpose);
+    } catch (error) {
+      await db.prepare("UPDATE email_otp_challenges SET used_at=NOW() WHERE id=?").run(challengeId);
+      throw error;
+    }
+    return created;
+  }
+
+  function regenerateSession(req, configure) {
+    return new Promise((resolve, reject) => {
+      req.session.regenerate(error => {
+        if (error) return reject(error);
+        configure(req.session);
+        resolve();
+      });
+    });
+  }
+
+  async function beginOtpSession(req, challengeId) {
+    let csrfToken;
+    await regenerateSession(req, session => {
+      session.emailOtpChallengeId = challengeId;
+      session.csrfToken = crypto.randomBytes(32).toString("hex");
+      csrfToken = session.csrfToken;
+    });
+    return csrfToken;
+  }
+
+  async function establishUserSession(req, user) {
+    let csrfToken;
+    await regenerateSession(req, session => {
+      session.userId = user.id;
+      session.csrfToken = crypto.randomBytes(32).toString("hex");
+      csrfToken = session.csrfToken;
+    });
+    return csrfToken;
+  }
+
   app.use("/api", verifyOrigin, requireCsrf);
 
   app.get("/api/csrf-token", (req, res) => {
@@ -164,27 +337,55 @@ async function createApp(options = {}) {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: "Invalid registration details." });
+      if (emailOtpRequired && !smtpConfigured) {
+        return res.status(503).json({ error: "Email verification is not configured. Please contact the cafe owner." });
+      }
       const existing = await db.prepare("SELECT id FROM users WHERE email = ?").get(parsed.data.email);
       if (existing) return res.status(409).json({ error: "An account with this email already exists." });
-      const result = await db.prepare(`
-        INSERT INTO users(name, email, password_hash, role)
-        VALUES (?, ?, ?, 'customer') RETURNING id
-      `).run(parsed.data.name, parsed.data.email, bcrypt.hashSync(parsed.data.password, 12));
-      req.session.regenerate(error => {
-        if (error) return next(error);
-        req.session.userId = Number(result.lastInsertRowid);
-        req.session.csrfToken = crypto.randomBytes(32).toString("hex");
-        res.status(201).json({
-          user: { name: parsed.data.name, email: parsed.data.email, role: "customer" },
-          csrfToken: req.session.csrfToken
+      if (emailOtpRequired) {
+        const passwordHash = bcrypt.hashSync(parsed.data.password, 12);
+        let challenge;
+        try {
+          challenge = await issueEmailOtp({
+            purpose:"registration",
+            email:parsed.data.email,
+            name:parsed.data.name,
+            passwordHash
+          });
+        } catch (error) {
+          console.error("Registration verification email failed.", error?.code || "unknown error");
+          return res.status(error.status || 503).json({ error: "Unable to send a verification code right now. Please try again later." });
+        }
+        if (challenge.retryAfterSeconds) {
+          return res.status(429).json({
+            error:"Please wait before requesting another verification code.",
+            retryAfterSeconds:challenge.retryAfterSeconds
+          });
+        }
+        const csrfToken = await beginOtpSession(req, challenge.id);
+        return res.status(202).json({
+          requiresOtp:true,
+          purpose:"registration",
+          email:parsed.data.email,
+          resendAfterSeconds:otpResendCooldownSeconds,
+          csrfToken
         });
+      }
+      const user = await db.prepare(`
+        INSERT INTO users(name, email, password_hash, role)
+        VALUES (?, ?, ?, 'customer') RETURNING id, name, email, role
+      `).get(parsed.data.name, parsed.data.email, bcrypt.hashSync(parsed.data.password, 12));
+      const csrfToken = await establishUserSession(req, user);
+      res.status(201).json({
+        user,
+        csrfToken
       });
     } catch (error) {
       next(error);
     }
   });
 
-  app.post("/api/auth/admin-register", authLimiter, async (req, res, next) => {
+  app.post("/api/auth/admin-register", authLimiter, requireAuth, requireOwner, async (req, res, next) => {
     try {
       const schema = z.object({
         name: z.string().trim().min(2).max(60),
@@ -195,18 +396,45 @@ async function createApp(options = {}) {
       if (!parsed.success) return res.status(400).json({ error: "Invalid admin registration details." });
       const existing = await db.prepare("SELECT id FROM users WHERE email = ?").get(parsed.data.email);
       if (existing) return res.status(409).json({ error: "An account with this email already exists." });
+      if (emailOtpRequired) {
+        if (!smtpConfigured) {
+          return res.status(503).json({ error:"Email verification is not configured. Please contact the cafe owner." });
+        }
+        const passwordHash = bcrypt.hashSync(parsed.data.password, 12);
+        let challenge;
+        try {
+          challenge = await issueEmailOtp({
+            purpose:"registration",
+            pendingRole:"owner",
+            email:parsed.data.email,
+            name:parsed.data.name,
+            passwordHash
+          });
+        } catch (error) {
+          console.error("Admin registration verification email failed.", error?.code || "unknown error");
+          return res.status(503).json({ error:"Unable to send a verification code right now. Please try again later." });
+        }
+        if (challenge.retryAfterSeconds) {
+          return res.status(429).json({
+            error:"Please wait before requesting another verification code.",
+            retryAfterSeconds:challenge.retryAfterSeconds
+          });
+        }
+        req.session.emailOtpChallengeId = challenge.id;
+        req.session.adminRegistrationOwnerId = req.user.id;
+        return res.status(202).json({
+          requiresOtp:true,
+          purpose:"registration",
+          email:parsed.data.email,
+          resendAfterSeconds:otpResendCooldownSeconds
+        });
+      }
       const result = await db.prepare(`
         INSERT INTO users(name, email, password_hash, role)
         VALUES (?, ?, ?, 'owner') RETURNING id
       `).run(parsed.data.name, parsed.data.email, bcrypt.hashSync(parsed.data.password, 12));
-      req.session.regenerate(error => {
-        if (error) return next(error);
-        req.session.userId = Number(result.lastInsertRowid);
-        req.session.csrfToken = crypto.randomBytes(32).toString("hex");
-        res.status(201).json({
-          user: { name: parsed.data.name, email: parsed.data.email, role: "owner" },
-          csrfToken: req.session.csrfToken
-        });
+      res.status(201).json({
+        user: { id: Number(result.lastInsertRowid), name: parsed.data.name, email: parsed.data.email, role: "owner" }
       });
     } catch (error) {
       next(error);
@@ -220,7 +448,6 @@ async function createApp(options = {}) {
         clientSecret: process.env.GOOGLE_CLIENT_SECRET,
         authUrl: "https://accounts.google.com/o/oauth2/v2/auth",
         tokenUrl: "https://oauth2.googleapis.com/token",
-        userUrl: "https://openidconnect.googleapis.com/v1/userinfo",
         scope: "openid email profile"
       };
     }
@@ -230,76 +457,219 @@ async function createApp(options = {}) {
         clientSecret: process.env.GITHUB_CLIENT_SECRET,
         authUrl: "https://github.com/login/oauth/authorize",
         tokenUrl: "https://github.com/login/oauth/access_token",
-        userUrl: "https://api.github.com/user",
         scope: "read:user user:email"
       };
     }
     return null;
   }
 
-  async function oauthProfile(provider, accessToken) {
-    const config = oauthConfig(provider);
-    const headers = { Authorization:`Bearer ${accessToken}`, Accept:"application/json", "User-Agent":"Jaini-Food-App" };
-    const userResponse = await fetch(config.userUrl, { headers });
-    if (!userResponse.ok) throw new Error("Unable to read the provider profile.");
-    const profile = await userResponse.json();
-    let email = profile.email;
-    if (provider === "github" && !email) {
-      const emailResponse = await fetch("https://api.github.com/user/emails", { headers });
-      if (emailResponse.ok) {
-        const emails = await emailResponse.json();
-        email = emails.find(item => item.primary && item.verified)?.email || emails.find(item => item.verified)?.email;
-      }
+  let googleKeys = null;
+  let googleKeysExpiresAt = 0;
+
+  async function googleSigningKey(keyId) {
+    if (!googleKeys || Date.now() >= googleKeysExpiresAt) {
+      const response = await fetch("https://www.googleapis.com/oauth2/v3/certs", { signal:AbortSignal.timeout(10000) });
+      if (!response.ok) throw new Error("Unable to verify Google identity.");
+      const data = await response.json();
+      googleKeys = data.keys;
+      const cacheControl = response.headers.get("cache-control") || "";
+      const maxAge = Number(cacheControl.match(/max-age=(\d+)/i)?.[1] || 3600);
+      googleKeysExpiresAt = Date.now() + maxAge * 1000;
     }
-    if (!email) throw new Error("The provider account does not expose a verified email.");
+    return googleKeys.find(key => key.kid === keyId);
+  }
+
+  async function googleProfile(idToken, clientId, nonce) {
+    const parts = idToken.split(".");
+    if (parts.length !== 3) throw new Error("Google returned an invalid identity token.");
+    let header;
+    let claims;
+    try {
+      header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
+      claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    } catch {
+      throw new Error("Google returned an invalid identity token.");
+    }
+    if (header.alg !== "RS256" || typeof header.kid !== "string") {
+      throw new Error("Google returned an unsupported identity token.");
+    }
+    const jwk = await googleSigningKey(header.kid);
+    if (!jwk) throw new Error("Unable to verify Google identity.");
+    const publicKey = crypto.createPublicKey({ key:jwk, format:"jwk" });
+    const signedContent = Buffer.from(`${parts[0]}.${parts[1]}`);
+    const signature = Buffer.from(parts[2], "base64url");
+    if (!crypto.verify("RSA-SHA256", signedContent, publicKey, signature)) {
+      throw new Error("Google identity signature is invalid.");
+    }
+    const now = Math.floor(Date.now() / 1000);
+    const audienceMatches = claims.aud === clientId || (Array.isArray(claims.aud) && claims.aud.includes(clientId));
+    if (!["accounts.google.com", "https://accounts.google.com"].includes(claims.iss)
+      || !audienceMatches
+      || (claims.azp && claims.azp !== clientId)
+      || !Number.isFinite(claims.exp)
+      || claims.exp <= now
+      || !Number.isFinite(claims.iat)
+      || claims.iat > now + 60
+      || claims.nonce !== nonce
+      || claims.email_verified !== true
+      || !claims.sub
+      || !claims.email) {
+      throw new Error("Google account verification failed.");
+    }
     return {
-      providerId: String(profile.sub || profile.id),
-      email: email.toLowerCase(),
-      name: profile.name || profile.login || "Jaini Food User"
+      providerId:String(claims.sub),
+      email:claims.email.toLowerCase(),
+      emailVerified:true,
+      name:claims.name || claims.given_name || "Jaini Food User"
+    };
+  }
+
+  async function githubProfile(accessToken) {
+    const headers = {
+      Authorization:`Bearer ${accessToken}`,
+      Accept:"application/vnd.github+json",
+      "User-Agent":"Jaini-Food-App"
+    };
+    const profileResponse = await fetch("https://api.github.com/user", { headers, signal:AbortSignal.timeout(10000) });
+    if (!profileResponse.ok) throw new Error("Unable to read the GitHub profile.");
+    const profile = await profileResponse.json();
+    const emailResponse = await fetch("https://api.github.com/user/emails", { headers, signal:AbortSignal.timeout(10000) });
+    if (!emailResponse.ok) throw new Error("Unable to verify the GitHub email.");
+    const emails = await emailResponse.json();
+    const email = emails.find(item => item.primary && item.verified)?.email
+      || emails.find(item => item.verified)?.email;
+    if (!email) throw new Error("The GitHub account does not have a verified email.");
+    return {
+      providerId:String(profile.id),
+      email:email.toLowerCase(),
+      emailVerified:true,
+      name:profile.name || profile.login || "Jaini Food User"
     };
   }
 
   async function authenticateOAuth(provider, profile, intent) {
-    const linked = await db.prepare(`
-      SELECT u.id, u.name, u.email, u.role
-      FROM provider_accounts p JOIN users u ON u.id=p.user_id
-      WHERE p.provider=? AND p.provider_user_id=?
-    `).get(provider, profile.providerId);
-    let user = linked;
-    if (!user) {
-      user = await db.prepare("SELECT id, name, email, role FROM users WHERE email=?").get(profile.email);
-      if (user) {
-        await db.prepare(`
+    if (!profile.emailVerified) throw new Error("The provider email is not verified.");
+    return db.transaction(async tx => {
+      let user = await tx.prepare(`
+        SELECT u.id, u.name, u.email, u.role
+        FROM provider_accounts p JOIN users u ON u.id=p.user_id
+        WHERE p.provider=? AND p.provider_user_id=?
+      `).get(provider, profile.providerId);
+      if (!user) {
+        user = await tx.prepare("SELECT id, name, email, role FROM users WHERE email=?").get(profile.email);
+        if (user) {
+          await tx.prepare("UPDATE users SET email_verified=TRUE WHERE id=?").run(user.id);
+        } else {
+          if (intent === "owner") throw new Error("No owner account matches this provider email.");
+          user = await tx.prepare(`
+            INSERT INTO users(name, email, password_hash, role, email_verified)
+            VALUES (?, ?, ?, 'customer', TRUE)
+            ON CONFLICT(email) DO NOTHING
+            RETURNING id, name, email, role
+          `).get(profile.name, profile.email, bcrypt.hashSync(crypto.randomBytes(32).toString("hex"), 12));
+          if (!user) user = await tx.prepare("SELECT id, name, email, role FROM users WHERE email=?").get(profile.email);
+          if (!user) throw new Error("Unable to create the account.");
+        }
+        await tx.prepare(`
           INSERT INTO provider_accounts(provider, provider_user_id, user_id)
           VALUES (?, ?, ?) ON CONFLICT(provider, provider_user_id) DO NOTHING
         `).run(provider, profile.providerId, user.id);
-      } else {
-        if (intent === "owner") throw new Error("No owner account matches this provider email.");
-        const result = await db.prepare(`
-          INSERT INTO users(name, email, password_hash, role)
-          VALUES (?, ?, ?, 'customer') RETURNING id
-        `).run(profile.name, profile.email, bcrypt.hashSync(crypto.randomBytes(32).toString("hex"), 12));
-        user = { id:Number(result.lastInsertRowid), name:profile.name, email:profile.email, role:"customer" };
-        await db.prepare(`
-          INSERT INTO provider_accounts(provider, provider_user_id, user_id)
-          VALUES (?, ?, ?)
-        `).run(provider, profile.providerId, user.id);
+        const mapping = await tx.prepare(`
+          SELECT user_id FROM provider_accounts WHERE provider=? AND provider_user_id=?
+        `).get(provider, profile.providerId);
+        if (!mapping || mapping.user_id !== user.id) throw new Error("This provider identity is already linked.");
       }
-    }
-    if (intent === "owner" && user.role !== "owner") {
-      throw new Error("This provider account does not have owner access.");
-    }
-    return user;
+      if (user.email.toLowerCase() !== profile.email) {
+        throw new Error("The verified provider email does not match the linked account.");
+      }
+      await tx.prepare("UPDATE users SET email_verified=TRUE WHERE id=?").run(user.id);
+      if (intent === "owner" && user.role !== "owner") {
+        throw new Error("This provider account does not have owner access.");
+      }
+      return user;
+    });
   }
+
+  app.get("/api/auth/firebase/config", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    if (!firebaseAuthEnabled) return res.json({ enabled:false });
+    res.json({ enabled:true, config:firebaseWebConfig });
+  });
+
+  app.post("/api/auth/firebase/google", authLimiter, async (req, res, next) => {
+    if (!firebaseAuthEnabled) {
+      return res.status(503).json({ error:"Firebase Google sign-in is not configured." });
+    }
+
+    const parsed = z.object({
+      idToken:z.string().min(100).max(8192),
+      intent:z.enum(["customer", "owner"])
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error:"Invalid Google sign-in request." });
+
+    let decoded;
+    try {
+      decoded = await firebaseAuthVerifier.verifyIdToken(parsed.data.idToken, true);
+    } catch (error) {
+      console.error("Firebase Google token verification failed.", error?.code || "token rejected");
+      return res.status(401).json({ error:"Google sign-in could not be verified. Please try again." });
+    }
+
+    if (decoded.firebase?.sign_in_provider !== "google.com"
+      || decoded.email_verified !== true
+      || typeof decoded.email !== "string"
+      || typeof decoded.uid !== "string") {
+      return res.status(401).json({ error:"Use a verified Google account to sign in." });
+    }
+
+    const identities = decoded.firebase.identities?.["google.com"];
+    const googleId = Array.isArray(identities) && typeof identities[0] === "string"
+      ? identities[0]
+      : decoded.uid;
+    const profileName = typeof decoded.name === "string" ? decoded.name.trim().slice(0, 60) : "";
+    const profile = {
+      providerId:googleId,
+      email:decoded.email.trim().toLowerCase(),
+      emailVerified:true,
+      name:profileName.length >= 2 ? profileName : "Google User"
+    };
+
+    let user;
+    try {
+      user = await authenticateOAuth("google", profile, parsed.data.intent);
+    } catch (error) {
+      if (error.message === "No owner account matches this provider email."
+        || error.message === "This provider account does not have owner access.") {
+        return res.status(403).json({ error:"This Google account does not have owner access." });
+      }
+      if (error.message === "This provider identity is already linked."
+        || error.message === "The verified provider email does not match the linked account.") {
+        return res.status(409).json({ error:"This Google account is linked to a different account." });
+      }
+      return next(error);
+    }
+
+    if (parsed.data.intent === "customer" && user.role !== "customer") {
+      return res.status(403).json({ error:"Owner accounts must sign in from the admin page." });
+    }
+
+    try {
+      const csrfToken = await establishUserSession(req, user);
+      res.json({ user, csrfToken });
+    } catch (error) {
+      next(error);
+    }
+  });
 
   app.get("/api/auth/oauth/:provider/start", (req, res) => {
     const provider = req.params.provider;
     const config = oauthConfig(provider);
     const intent = req.query.role === "owner" ? "owner" : "customer";
-    if (!config?.clientId) return res.status(503).send("OAuth provider is not configured.");
+    if (!config?.clientId || !config.clientSecret) return res.status(503).send("OAuth provider is not configured.");
     const state = crypto.randomBytes(32).toString("hex");
     req.session.oauthState = state;
     req.session.oauthIntent = intent;
+    req.session.oauthProvider = provider;
     const redirectUri = `${appBaseOrigin}/api/auth/oauth/${provider}/callback`;
     const params = new URLSearchParams({
       client_id:config.clientId,
@@ -308,42 +678,62 @@ async function createApp(options = {}) {
       scope:config.scope,
       state
     });
-    if (provider === "google") params.set("prompt", "select_account");
+    if (provider === "google") {
+      const nonce = crypto.randomBytes(32).toString("hex");
+      const verifier = crypto.randomBytes(32).toString("base64url");
+      req.session.oauthNonce = nonce;
+      req.session.oauthCodeVerifier = verifier;
+      params.set("nonce", nonce);
+      params.set("code_challenge", crypto.createHash("sha256").update(verifier).digest("base64url"));
+      params.set("code_challenge_method", "S256");
+      params.set("prompt", "select_account");
+    }
     res.redirect(`${config.authUrl}?${params}`);
   });
 
-  app.get("/api/auth/oauth/:provider/callback", async (req, res, next) => {
+  app.get("/api/auth/oauth/:provider/callback", async (req, res) => {
+    const intent = req.session.oauthIntent === "owner" ? "owner" : "customer";
+    const loginPath = intent === "owner" ? "/admin" : "/account";
     try {
       const provider = req.params.provider;
       const config = oauthConfig(provider);
       if (!config?.clientId || !config.clientSecret) return res.status(503).send("OAuth provider is not configured.");
-      if (!req.query.state || req.query.state !== req.session.oauthState) return res.status(400).send("Invalid OAuth state.");
+      if (req.query.error) return res.redirect(`${loginPath}?oauth_error=${encodeURIComponent("Sign-in was cancelled or denied.")}`);
+      if (!req.query.state || req.query.state !== req.session.oauthState || provider !== req.session.oauthProvider) {
+        return res.status(400).send("Invalid OAuth state.");
+      }
       if (!req.query.code) return res.status(400).send("OAuth authorization was not completed.");
       const redirectUri = `${appBaseOrigin}/api/auth/oauth/${provider}/callback`;
+      const tokenParams = new URLSearchParams({
+        client_id:config.clientId,
+        client_secret:config.clientSecret,
+        code:req.query.code,
+        redirect_uri:redirectUri,
+        grant_type:"authorization_code"
+      });
+      if (provider === "google") tokenParams.set("code_verifier", req.session.oauthCodeVerifier || "");
       const tokenResponse = await fetch(config.tokenUrl, {
         method:"POST",
         headers:{ Accept:"application/json", "Content-Type":"application/x-www-form-urlencoded" },
-        body:new URLSearchParams({
-          client_id:config.clientId,
-          client_secret:config.clientSecret,
-          code:req.query.code,
-          redirect_uri:redirectUri,
-          grant_type:"authorization_code"
-        })
+        body:tokenParams,
+        signal:AbortSignal.timeout(10000)
       });
       const tokenData = await tokenResponse.json();
-      if (!tokenData.access_token) throw new Error("OAuth provider rejected the authorization.");
-      const profile = await oauthProfile(provider, tokenData.access_token);
-      const intent = req.session.oauthIntent || "customer";
+      if (!tokenResponse.ok) throw new Error("OAuth provider rejected the authorization.");
+      let profile;
+      if (provider === "google") {
+        if (!tokenData.id_token || !req.session.oauthNonce) throw new Error("Google did not return a valid identity token.");
+        profile = await googleProfile(tokenData.id_token, config.clientId, req.session.oauthNonce);
+      } else {
+        if (!tokenData.access_token) throw new Error("GitHub rejected the authorization.");
+        profile = await githubProfile(tokenData.access_token);
+      }
       const user = await authenticateOAuth(provider, profile, intent);
-      req.session.regenerate(error => {
-        if (error) return next(error);
-        req.session.userId = user.id;
-        req.session.csrfToken = crypto.randomBytes(32).toString("hex");
-        res.redirect(intent === "owner" ? "/admin" : "/account");
-      });
+      await establishUserSession(req, user);
+      res.redirect(intent === "owner" ? "/admin" : "/account");
     } catch (error) {
-      res.redirect(`/login?oauth_error=${encodeURIComponent(error.message)}`);
+      console.error("OAuth sign-in failed.", error?.code || "provider error");
+      res.redirect(`${loginPath}?oauth_error=${encodeURIComponent("Sign-in could not be completed. Please try again.")}`);
     }
   });
 
@@ -351,6 +741,9 @@ async function createApp(options = {}) {
     const schema = z.object({ email:z.string().trim().email().max(120).transform(value => value.toLowerCase()) });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Enter a valid email." });
+    if (!smtpConfigured) {
+      return res.status(503).json({ error: "Password reset email is not configured. Please contact the cafe owner." });
+    }
     const user = await db.prepare("SELECT id FROM users WHERE email=?").get(parsed.data.email);
     if (user) {
       const token = crypto.randomBytes(32).toString("hex");
@@ -360,22 +753,22 @@ async function createApp(options = {}) {
         VALUES (?, ?, NOW() + INTERVAL '30 minutes')
       `).run(user.id, tokenHash);
       const resetUrl = `${appBaseOrigin}/reset-password?token=${token}`;
-      if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
-        const transporter = nodemailer.createTransport({
-          host:process.env.SMTP_HOST,
-          port:Number(process.env.SMTP_PORT || 587),
-          secure:String(process.env.SMTP_SECURE || "false").toLowerCase() === "true",
-          auth:{ user:process.env.SMTP_USER, pass:process.env.SMTP_PASS }
-        });
-        await transporter.sendMail({
-          from:process.env.MAIL_FROM || "Jaini Food <no-reply@example.com>",
+      try {
+        await sendEmail({
+          from:mailFrom(),
           to:parsed.data.email,
           subject:"Reset your Jaini Food password",
-          text:`Reset your password: ${resetUrl}`,
-          html:`<p>Reset your Jaini Food password:</p><p><a href="${resetUrl}">${resetUrl}</a></p>`
+          text:`Reset your password using this one-time link: ${resetUrl}\n\nThe link expires in 30 minutes. If you did not request this, ignore this email.`,
+          html:emailLayout("Reset your password", `
+            <p>We received a request to reset the password for your Jaini Food account.</p>
+            <p><a href="${resetUrl}" style="display:inline-block;padding:12px 20px;background:#24342d;color:#fff;text-decoration:none">Reset password</a></p>
+            <p>This one-time link expires in 30 minutes. If you did not request this, ignore this email.</p>
+          `)
         });
-      } else if (!production) {
-        console.log(`Development password reset link: ${resetUrl}`);
+      } catch (error) {
+        await db.prepare("DELETE FROM password_reset_tokens WHERE token_hash = ?").run(tokenHash);
+        console.error("Password reset email delivery failed.", error?.code || "unknown error");
+        return res.status(503).json({ error: "Unable to send password reset email right now. Please try again later." });
       }
     }
     res.json({ ok:true, message:"If the account exists, password reset instructions have been sent." });
@@ -386,17 +779,32 @@ async function createApp(options = {}) {
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Invalid reset details." });
     const tokenHash = crypto.createHash("sha256").update(parsed.data.token).digest("hex");
-    const reset = await db.prepare(`
-      SELECT user_id FROM password_reset_tokens
-      WHERE token_hash=? AND used_at IS NULL AND expires_at > NOW()
-    `).get(tokenHash);
-    if (!reset) return res.status(400).json({ error: "Reset link is invalid or expired." });
-    await db.transaction(async tx => {
+    const reset = await db.transaction(async tx => {
+      const token = await tx.prepare(`
+        SELECT user_id FROM password_reset_tokens
+        WHERE token_hash=? AND used_at IS NULL AND expires_at > NOW()
+        FOR UPDATE
+      `).get(tokenHash);
+      if (!token) return null;
       await tx.prepare("UPDATE users SET password_hash=? WHERE id=?")
-        .run(bcrypt.hashSync(parsed.data.password, 12), reset.user_id);
-      await tx.prepare("UPDATE password_reset_tokens SET used_at=NOW() WHERE token_hash=?")
-        .run(tokenHash);
+        .run(bcrypt.hashSync(parsed.data.password, 12), token.user_id);
+      await tx.prepare("UPDATE password_reset_tokens SET used_at=NOW() WHERE user_id=? AND used_at IS NULL")
+        .run(token.user_id);
+      return token;
     });
+    if (!reset) return res.status(400).json({ error: "Reset link is invalid or expired." });
+    const account = await db.prepare("SELECT email FROM users WHERE id=?").get(reset.user_id);
+    try {
+      await sendEmail({
+        from:mailFrom(),
+        to:account.email,
+        subject:"Your Jaini Food password was changed",
+        text:"Your Jaini Food password was changed. If you did not make this change, contact the cafe immediately.",
+        html:emailLayout("Password changed", "<p>Your Jaini Food password was changed successfully.</p><p>If you did not make this change, contact the cafe immediately.</p>")
+      });
+    } catch (error) {
+      console.error("Password reset confirmation email failed.", error?.code || "unknown error");
+    }
     res.json({ ok:true });
   });
 
@@ -404,26 +812,223 @@ async function createApp(options = {}) {
     try {
       const schema = z.object({
         email: z.string().trim().email().max(120).transform(value => value.toLowerCase()),
-        password: z.string().min(8).max(72)
+        password: z.string().min(8).max(72),
+        intent: z.enum(["customer", "owner"]).optional()
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: "Invalid login details." });
+      if (!smtpConfigured) {
+        return res.status(503).json({ error: "Email verification is not configured. Please contact the cafe owner." });
+      }
       const user = await db.prepare("SELECT * FROM users WHERE email = ?").get(parsed.data.email);
       if (!user || !bcrypt.compareSync(parsed.data.password, user.password_hash)) {
         return res.status(401).json({ error: "Email or password is incorrect." });
       }
-      req.session.regenerate(error => {
-        if (error) return next(error);
-        req.session.userId = user.id;
-        req.session.csrfToken = crypto.randomBytes(32).toString("hex");
-        res.json({
-          user: { id: user.id, name: user.name, email: user.email, role: user.role },
-          csrfToken: req.session.csrfToken
+      if (parsed.data.intent && user.role !== parsed.data.intent) {
+        return res.status(401).json({ error: "Email or password is incorrect." });
+      }
+      if (!emailOtpRequired) {
+        const csrfToken = await establishUserSession(req, user);
+        return res.json({
+          user: { id:user.id, name:user.name, email:user.email, role:user.role },
+          csrfToken
         });
+      }
+      const challenge = await issueEmailOtp({ purpose:"login", userId:user.id, email:user.email });
+      if (challenge.retryAfterSeconds) {
+        return res.status(429).json({
+          error:"Please wait before requesting another verification code.",
+          retryAfterSeconds:challenge.retryAfterSeconds
+        });
+      }
+      const csrfToken = await beginOtpSession(req, challenge.id);
+      res.json({
+        requiresOtp:true,
+        purpose:"login",
+        email:user.email,
+        resendAfterSeconds:otpResendCooldownSeconds,
+        csrfToken
+      });
+    } catch (error) {
+      if (error.status === 503) return res.status(503).json({ error:"Email verification is not configured. Please contact the cafe owner." });
+      console.error("Login verification email delivery failed.", error?.code || "unknown error");
+      res.status(503).json({ error:"Unable to send a verification code right now. Please try again later." });
+    }
+  });
+
+  app.get("/api/auth/pending-email-otp", async (req, res) => {
+    const challengeId = req.session.emailOtpChallengeId;
+    if (!challengeId) return res.json({ pending:false });
+    const challenge = await db.prepare(`
+      SELECT email, purpose, pending_role, last_sent_at
+      FROM email_otp_challenges
+      WHERE id=? AND used_at IS NULL AND expires_at>NOW() AND attempts<5
+    `).get(challengeId);
+    if (!challenge) {
+      delete req.session.emailOtpChallengeId;
+      delete req.session.adminRegistrationOwnerId;
+      return res.json({ pending:false });
+    }
+    const secondsSinceSent = Math.floor((Date.now() - new Date(challenge.last_sent_at).getTime()) / 1000);
+    res.json({
+      pending:true,
+      email:challenge.email,
+      purpose:challenge.purpose,
+      role:challenge.pending_role,
+      resendAfterSeconds:Math.max(0, otpResendCooldownSeconds - secondsSinceSent)
+    });
+  });
+
+  app.post("/api/auth/verify-email-otp", authLimiter, async (req, res, next) => {
+    try {
+      const parsed = z.object({ code:z.string().regex(/^\d{6}$/) }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "Enter the 6-digit verification code." });
+      const challengeId = req.session.emailOtpChallengeId;
+      if (!challengeId) return res.status(400).json({ error:"No verification is pending." });
+      const result = await db.transaction(async tx => {
+        const challenge = await tx.prepare(`
+          SELECT * FROM email_otp_challenges
+          WHERE id=? AND used_at IS NULL AND expires_at>NOW() AND attempts<5
+          FOR UPDATE
+        `).get(challengeId);
+        if (!challenge) return { status:"invalid" };
+
+        const providedHash = Buffer.from(otpCodeHash(parsed.data.code), "hex");
+        const savedHash = Buffer.from(challenge.code_hash, "hex");
+        if (!crypto.timingSafeEqual(providedHash, savedHash)) {
+          await tx.prepare(`
+            UPDATE email_otp_challenges
+            SET attempts=attempts+1, used_at=CASE WHEN attempts>=4 THEN NOW() ELSE used_at END
+            WHERE id=? AND used_at IS NULL
+          `).run(challengeId);
+          return { status:"invalid", exhausted:challenge.attempts >= 4 };
+        }
+
+        if (challenge.purpose === "registration" && challenge.pending_role === "owner") {
+          const creatorId = req.session.adminRegistrationOwnerId;
+          if (!creatorId || String(creatorId) !== String(req.session.userId)) return { status:"unauthorized" };
+          const creator = await tx.prepare("SELECT role FROM users WHERE id=?").get(creatorId);
+          if (!creator || creator.role !== "owner") return { status:"unauthorized" };
+        }
+
+        await tx.prepare("UPDATE email_otp_challenges SET used_at=NOW() WHERE id=? AND used_at IS NULL").run(challengeId);
+        if (challenge.purpose === "registration") {
+          const user = await tx.prepare(`
+            INSERT INTO users(name, email, password_hash, role, email_verified)
+            VALUES (?, ?, ?, ?, TRUE)
+            ON CONFLICT(email) DO NOTHING
+            RETURNING id, name, email, role
+          `).get(challenge.pending_name, challenge.email, challenge.pending_password_hash, challenge.pending_role);
+          return user ? { status:"verified", user, registered:true } : { status:"duplicate" };
+        }
+
+        const user = await tx.prepare("SELECT id, name, email, role FROM users WHERE id=?").get(challenge.user_id);
+        if (!user) return { status:"invalid" };
+        await tx.prepare("UPDATE users SET email_verified=TRUE WHERE id=?").run(user.id);
+        return { status:"verified", user, registered:false };
+      });
+      if (result.status === "duplicate") {
+        delete req.session.emailOtpChallengeId;
+        delete req.session.adminRegistrationOwnerId;
+        return res.status(409).json({ error:"An account with this email already exists." });
+      }
+      if (result.status === "unauthorized") {
+        delete req.session.emailOtpChallengeId;
+        delete req.session.adminRegistrationOwnerId;
+        return res.status(403).json({ error:"Owner access is required to verify this admin account." });
+      }
+      if (result.status !== "verified") {
+        if (result.exhausted || result.status === "invalid") {
+          delete req.session.emailOtpChallengeId;
+          delete req.session.adminRegistrationOwnerId;
+        }
+        return res.status(400).json({ error:"The verification code is invalid or expired." });
+      }
+      if (result.registered && result.user.role === "owner") {
+        delete req.session.emailOtpChallengeId;
+        delete req.session.adminRegistrationOwnerId;
+        return res.status(201).json({
+          createdAdmin:true,
+          user:result.user,
+          csrfToken:req.session.csrfToken
+        });
+      }
+      delete req.session.adminRegistrationOwnerId;
+      const csrfToken = await establishUserSession(req, result.user);
+      res.status(result.registered ? 201 : 200).json({
+        user:result.user,
+        csrfToken,
+        registered:result.registered
       });
     } catch (error) {
       next(error);
     }
+  });
+
+  app.post("/api/auth/cancel-email-otp", authLimiter, async (req, res) => {
+    const challengeId = req.session.emailOtpChallengeId;
+    if (challengeId) {
+      await db.prepare("UPDATE email_otp_challenges SET used_at=NOW() WHERE id=? AND used_at IS NULL").run(challengeId);
+    }
+    delete req.session.emailOtpChallengeId;
+    delete req.session.adminRegistrationOwnerId;
+    res.json({ ok:true });
+  });
+
+  app.post("/api/auth/resend-email-otp", authLimiter, async (req, res) => {
+    const challengeId = req.session.emailOtpChallengeId;
+    if (!challengeId) return res.status(400).json({ error:"No verification is pending." });
+    const challenge = await db.prepare(`
+      SELECT email, purpose FROM email_otp_challenges
+      WHERE id=? AND used_at IS NULL AND expires_at>NOW() AND attempts<5
+    `).get(challengeId);
+    if (!challenge) {
+      delete req.session.emailOtpChallengeId;
+      delete req.session.adminRegistrationOwnerId;
+      return res.status(400).json({ error:"The code expired. Start again to request a new one." });
+    }
+
+    const updated = await db.transaction(async tx => {
+      await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get(challenge.email);
+      const current = await tx.prepare(`
+        SELECT last_sent_at FROM email_otp_challenges
+        WHERE id=? AND used_at IS NULL AND expires_at>NOW() AND attempts<5
+        FOR UPDATE
+      `).get(challengeId);
+      if (!current) return { invalid:true };
+      const seconds = Math.floor((Date.now() - new Date(current.last_sent_at).getTime()) / 1000);
+      if (seconds < otpResendCooldownSeconds) {
+        return { retryAfterSeconds:otpResendCooldownSeconds - Math.max(0, seconds) };
+      }
+      const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
+      await tx.prepare(`
+        UPDATE email_otp_challenges
+        SET code_hash=?, expires_at=NOW() + INTERVAL '5 minutes', last_sent_at=NOW()
+        WHERE id=?
+      `).run(otpCodeHash(code), challengeId);
+      return { code };
+    });
+    if (updated.invalid) {
+      delete req.session.emailOtpChallengeId;
+      delete req.session.adminRegistrationOwnerId;
+      return res.status(400).json({ error:"The code expired. Start again to request a new one." });
+    }
+    if (updated.retryAfterSeconds) {
+      return res.status(429).json({
+        error:"Please wait before requesting another code.",
+        retryAfterSeconds:updated.retryAfterSeconds
+      });
+    }
+    try {
+      await sendOtpEmail(challenge.email, updated.code, challenge.purpose);
+    } catch (error) {
+      await db.prepare("UPDATE email_otp_challenges SET used_at=NOW() WHERE id=?").run(challengeId);
+      delete req.session.emailOtpChallengeId;
+      delete req.session.adminRegistrationOwnerId;
+      console.error("OTP resend email delivery failed.", error?.code || "unknown error");
+      return res.status(503).json({ error:"Unable to send a new code right now. Please try again later." });
+    }
+    res.json({ ok:true, resendAfterSeconds:otpResendCooldownSeconds });
   });
 
   app.post("/api/auth/logout", requireAuth, (req, res, next) => {
@@ -715,6 +1320,25 @@ async function createApp(options = {}) {
     const result = await db.prepare("UPDATE reservations SET status=? WHERE id=?").run(parsed.data.status, req.params.id);
     if (!result.changes) return res.status(404).json({ error: "Reservation not found." });
     res.json({ ok:true });
+  });
+
+  app.get("/.well-known/assetlinks.json", (req, res) => {
+    if (!assetLinkFingerprints.length) {
+      return res.status(404).json({ error:"Android app association is not configured." });
+    }
+    res.set("Cache-Control", "public, max-age=300");
+    res.json([{
+      relation:["delegate_permission/common.handle_all_urls"],
+      target:{
+        namespace:"android_app",
+        package_name:"com.jainifood.app",
+        sha256_cert_fingerprints:assetLinkFingerprints
+      }
+    }]);
+  });
+
+  app.get("/privacy", (req, res) => {
+    res.sendFile(path.join(PUBLIC_DIR, "privacy.html"));
   });
 
   app.use("/uploads", express.static(UPLOAD_DIR, {

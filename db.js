@@ -122,8 +122,10 @@ async function initializeDatabase(options = {}) {
         email VARCHAR(120) NOT NULL UNIQUE,
         password_hash TEXT NOT NULL,
         role VARCHAR(20) NOT NULL DEFAULT 'customer' CHECK(role IN ('customer', 'owner')),
+        email_verified BOOLEAN NOT NULL DEFAULT FALSE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
 
       CREATE TABLE IF NOT EXISTS dishes (
         id BIGSERIAL PRIMARY KEY,
@@ -216,12 +218,37 @@ async function initializeDatabase(options = {}) {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
+      CREATE TABLE IF NOT EXISTS email_otp_challenges (
+        id TEXT PRIMARY KEY,
+        purpose VARCHAR(20) NOT NULL CHECK(purpose IN ('registration', 'login')),
+        pending_role VARCHAR(20) NOT NULL DEFAULT 'customer' CHECK(pending_role IN ('customer', 'owner')),
+        user_id BIGINT REFERENCES users(id) ON DELETE CASCADE,
+        email VARCHAR(120) NOT NULL,
+        pending_name VARCHAR(60),
+        pending_password_hash TEXT,
+        code_hash TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts BETWEEN 0 AND 5),
+        last_sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        used_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK (
+          (purpose='registration' AND user_id IS NULL AND pending_name IS NOT NULL AND pending_password_hash IS NOT NULL)
+          OR (purpose='login' AND user_id IS NOT NULL AND pending_name IS NULL AND pending_password_hash IS NULL)
+        )
+      );
+      ALTER TABLE email_otp_challenges
+        ADD COLUMN IF NOT EXISTS pending_role VARCHAR(20) NOT NULL DEFAULT 'customer'
+        CHECK(pending_role IN ('customer', 'owner'));
+
       CREATE INDEX IF NOT EXISTS idx_dishes_category ON dishes(category);
       CREATE INDEX IF NOT EXISTS idx_reviews_dish ON reviews(dish_id);
       CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
       CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires);
       CREATE INDEX IF NOT EXISTS idx_provider_accounts_user ON provider_accounts(user_id);
       CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id);
+      CREATE INDEX IF NOT EXISTS idx_email_otp_email_sent ON email_otp_challenges(email, last_sent_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_email_otp_user ON email_otp_challenges(user_id);
     `);
 
     const ownerEmailValue = options.ownerEmail || process.env.OWNER_EMAIL;
@@ -233,11 +260,11 @@ async function initializeDatabase(options = {}) {
     const owner = await db.prepare("SELECT id FROM users WHERE email = ?").get(ownerEmailValue.toLowerCase());
     if (!owner) {
       await db.prepare(`
-        INSERT INTO users(name, email, password_hash, role)
-        VALUES (?, ?, ?, 'owner') RETURNING id
+        INSERT INTO users(name, email, password_hash, role, email_verified)
+        VALUES (?, ?, ?, 'owner', TRUE) RETURNING id
       `).run("Cafe Owner", ownerEmailValue.toLowerCase(), bcrypt.hashSync(ownerPasswordValue, 12));
     } else {
-      await db.prepare("UPDATE users SET role = 'owner' WHERE id = ?").run(owner.id);
+      await db.prepare("UPDATE users SET role = 'owner', email_verified = TRUE WHERE id = ?").run(owner.id);
     }
 
     const count = await db.prepare("SELECT COUNT(*)::int AS count FROM dishes").get();

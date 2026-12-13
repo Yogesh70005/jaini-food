@@ -11,33 +11,32 @@
 <body class="admin-page">
   <section id="adminLogin" class="admin-login">
     <p class="eyebrow">Separate owner system</p><h1>Admin access</h1><p>Sign in with the cafe owner's credentials.</p>
-    <div class="account-tabs" role="tablist">
-      <button class="active" type="button" data-admin-auth="login">Sign in</button>
-      <button type="button" data-admin-auth="register">Create admin account</button>
-    </div>
     <form id="ownerLoginForm">
       <label class="field">Owner email<input type="email" name="email" autocomplete="username" required></label>
-      <label class="field">Password<input type="password" name="password" autocomplete="current-password" required minlength="8"></label>
+      <label class="field">Password<div class="password-control"><input id="ownerLoginPassword" type="password" name="password" autocomplete="current-password" required minlength="8"><button class="password-toggle" type="button" data-password-toggle="ownerLoginPassword" aria-pressed="false">Show</button></div></label>
       <p class="form-error" id="ownerLoginError" role="alert"></p>
       <button class="button button-dark button-full" type="submit">Open admin system</button>
       <button class="text-link forgot-link" type="button" data-admin-forgot>Forgot password?</button>
       <div class="oauth-buttons">
-        <a class="button button-ghost button-full" href="/api/auth/oauth/google/start?role=owner">Continue with Google</a>
+        <button class="button button-ghost button-full" type="button" data-firebase-google-login data-intent="owner" data-error-target="ownerLoginError" hidden>Continue with Google</button>
+        <a class="button button-ghost button-full" data-google-oauth-fallback href="/api/auth/oauth/google/start?role=owner">Continue with Google</a>
         <a class="button button-ghost button-full" href="/api/auth/oauth/github/start?role=owner">Continue with GitHub</a>
       </div>
+    </form>
+    <form id="ownerLoginOtpForm" hidden>
+      <p class="eyebrow">Email verification</p>
+      <p id="ownerLoginOtpHint">Enter the 6-digit code sent to your email address.</p>
+      <label class="field">Verification code<input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" required minlength="6" maxlength="6" pattern="[0-9]{6}"></label>
+      <p class="form-error" id="ownerLoginOtpError" role="alert"></p>
+      <button class="button button-dark button-full" type="submit">Verify and open admin</button>
+      <button class="text-link forgot-link" type="button" data-admin-resend-otp>Send a new code</button>
+      <button class="text-link forgot-link" type="button" data-admin-cancel-otp>Back to sign in</button>
     </form>
     <form id="ownerForgotPasswordForm" hidden>
       <label class="field">Owner email<input type="email" name="email" autocomplete="email" required maxlength="120"></label>
       <p class="form-error" id="ownerForgotError" role="alert"></p>
       <button class="button button-dark button-full" type="submit">Send reset link</button>
       <button class="text-link forgot-link" type="button" data-admin-back-login>Back to sign in</button>
-    </form>
-    <form id="ownerRegisterForm" hidden>
-      <label class="field">Admin name<input type="text" name="name" autocomplete="name" required minlength="2" maxlength="60"></label>
-      <label class="field">Admin email<input type="email" name="email" autocomplete="email" required maxlength="120"></label>
-      <label class="field">Password<input type="password" name="password" autocomplete="new-password" required minlength="8" maxlength="72"></label>
-      <p class="form-error" id="ownerRegisterError" role="alert"></p>
-      <button class="button button-dark button-full" type="submit">Create admin account</button>
     </form>
   </section>
 
@@ -47,6 +46,7 @@
       <nav class="admin-nav" aria-label="Admin sections">
         <button class="active" type="button" data-admin-tab="dishes">Dishes</button>
         <button type="button" data-admin-tab="settings">Cafe settings</button>
+        <button type="button" data-admin-tab="team">Team</button>
         <button type="button" data-admin-tab="orders">Orders</button>
         <button type="button" data-admin-tab="reservations">Reservations</button>
       </nav>
@@ -92,6 +92,29 @@
         </div>
       </section>
 
+      <section class="admin-panel" data-admin-panel="team">
+        <div class="admin-card">
+          <h2>Create an admin account</h2>
+          <p>Only a signed-in owner can add another admin. No invite code is required.</p>
+          <form id="ownerRegisterForm">
+            <label class="field">Admin name<input type="text" name="name" autocomplete="name" required minlength="2" maxlength="60"></label>
+            <label class="field">Admin email<input type="email" name="email" autocomplete="email" required maxlength="120"></label>
+            <label class="field">Temporary password<div class="password-control"><input id="ownerRegisterPassword" type="password" name="password" autocomplete="new-password" required minlength="8" maxlength="72"><button class="password-toggle" type="button" data-password-toggle="ownerRegisterPassword" aria-pressed="false">Show</button></div></label>
+            <p class="form-error" id="ownerRegisterError" role="alert"></p>
+            <button class="button button-dark" type="submit">Create admin account</button>
+          </form>
+          <form id="ownerRegisterOtpForm" hidden>
+            <p class="eyebrow">Verify new admin email</p>
+            <p id="ownerRegisterOtpHint">Enter the 6-digit code sent to the new admin.</p>
+            <label class="field">Verification code<input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" required minlength="6" maxlength="6" pattern="[0-9]{6}"></label>
+            <p class="form-error" id="ownerRegisterOtpError" role="alert"></p>
+            <button class="button button-dark" type="submit">Verify and create admin</button>
+            <button class="text-link forgot-link" type="button" data-admin-register-resend-otp>Send a new code</button>
+            <button class="text-link forgot-link" type="button" data-admin-register-cancel-otp>Cancel</button>
+          </form>
+        </div>
+      </section>
+
       <section class="admin-panel" data-admin-panel="orders">
         <div class="admin-card"><h2>Recent orders</h2><table class="admin-table"><thead><tr><th>Order</th><th>Customer</th><th>Total</th><th>Status</th></tr></thead><tbody id="adminOrders"></tbody></table></div>
       </section>
@@ -102,7 +125,10 @@
     </main>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script defer src="https://www.gstatic.com/firebasejs/13.4.0/firebase-app-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/13.4.0/firebase-auth-compat.js"></script>
   <script src="/shared.js"></script>
   <script src="/admin.js"></script>
+  <script defer src="/firebase-auth.js"></script>
 </body>
 </html>

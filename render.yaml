@@ -24,15 +24,31 @@ services:
         sync: false
       - key: GITHUB_CLIENT_SECRET
         sync: false
-      - key: SMTP_HOST
+      - key: FIREBASE_API_KEY
         sync: false
+      - key: FIREBASE_AUTH_DOMAIN
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_APP_ID
+        sync: false
+      - key: FIREBASE_CLIENT_EMAIL
+        sync: false
+      - key: FIREBASE_PRIVATE_KEY
+        sync: false
+      - key: ANDROID_ASSET_LINKS_SHA256_FINGERPRINT
+        sync: false
+      - key: EMAIL_OTP_REQUIRED
+        value: "true"
+      - key: SMTP_HOST
+        value: smtp.gmail.com
       - key: SMTP_PORT
         value: "587"
       - key: SMTP_SECURE
         value: "false"
-      - key: SMTP_USER
+      - key: GMAIL_USER
         sync: false
-      - key: SMTP_PASS
+      - key: GMAIL_APP_PASSWORD
         sync: false
       - key: MAIL_FROM
         sync: false

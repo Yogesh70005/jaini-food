@@ -4,25 +4,54 @@ document.addEventListener("DOMContentLoaded", async () => {
   const { api, state, loadUser, loadDishes, escapeHtml, money, showToast, qs, qsa } = window.BrewAndBite;
   const login = qs("#adminLogin");
   const app = qs("#adminApp");
+  let resendTimer;
 
-  function setAdminAuthMode(mode) {
-    qsa("[data-admin-auth]").forEach(button => {
-      button.classList.toggle("active", button.dataset.adminAuth === mode);
-    });
-    qs("#ownerLoginForm").hidden = mode !== "login";
-    qs("#ownerRegisterForm").hidden = mode !== "register";
-    qs("#ownerForgotPasswordForm").hidden = true;
-    qs("#ownerForgotPasswordForm").hidden = true;
+  function startResendCountdown(seconds, buttonSelector = "[data-admin-resend-otp]") {
+    clearInterval(resendTimer);
+    const button = qs(buttonSelector);
+    const endAt = Date.now() + seconds * 1000;
+    const update = () => {
+      const remaining = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
+      button.disabled = remaining > 0;
+      button.textContent = remaining ? `Send a new code in ${remaining}s` : "Send a new code";
+      if (!remaining) clearInterval(resendTimer);
+    };
+    update();
+    if (seconds > 0) resendTimer = setInterval(update, 1000);
   }
 
   function setAdminForgotMode(forgot) {
+    clearInterval(resendTimer);
     qs("#ownerLoginForm").hidden = forgot;
-    qs("#ownerRegisterForm").hidden = true;
     qs("#ownerForgotPasswordForm").hidden = !forgot;
+    qs("#ownerLoginOtpForm").hidden = true;
   }
 
-  const requestedMode = new URLSearchParams(location.search).get("mode");
-  setAdminAuthMode(requestedMode === "register" ? "register" : "login");
+  function setAdminOtpMode(enabled, email, resendAfterSeconds = 60) {
+    qs("#ownerLoginForm").hidden = enabled;
+    qs("#ownerForgotPasswordForm").hidden = true;
+    qs("#ownerLoginOtpForm").hidden = !enabled;
+    qs("#ownerRegisterOtpForm").hidden = true;
+    if (enabled) {
+      qs("#ownerLoginOtpHint").textContent = email
+        ? `Enter the 6-digit code sent to ${email}.`
+        : "Enter the 6-digit code sent to your email address.";
+      startResendCountdown(resendAfterSeconds);
+      qs("#ownerLoginOtpForm").elements.code.focus();
+    }
+  }
+
+  function setAdminRegistrationOtpMode(enabled, email, resendAfterSeconds = 60) {
+    qs("#ownerRegisterForm").hidden = enabled;
+    qs("#ownerRegisterOtpForm").hidden = !enabled;
+    if (enabled) {
+      qs("#ownerRegisterOtpHint").textContent = `Enter the 6-digit code sent to ${email || "the new admin's email address"}.`;
+      startResendCountdown(resendAfterSeconds, "[data-admin-register-resend-otp]");
+      qs("#ownerRegisterOtpForm").elements.code.focus();
+    } else {
+      clearInterval(resendTimer);
+    }
+  }
 
   async function loadOwnerData() {
     await loadDishes();
@@ -60,11 +89,28 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
+  const query = new URLSearchParams(location.search);
+  if (query.has("oauth_error")) qs("#ownerLoginError").textContent = query.get("oauth_error");
+  qs("#ownerLoginOtpForm").elements.code.addEventListener("input", event => {
+    event.currentTarget.value = event.currentTarget.value.replace(/\D/g, "").slice(0, 6);
+  });
+  qs("#ownerRegisterOtpForm").elements.code.addEventListener("input", event => {
+    event.currentTarget.value = event.currentTarget.value.replace(/\D/g, "").slice(0, 6);
+  });
+
   qs("#ownerLoginForm").addEventListener("submit", async event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     try {
-      const result = await api("/api/auth/login", { method:"POST", body:JSON.stringify({ email:data.get("email"), password:data.get("password") }) });
+      const result = await api("/api/auth/login", {
+        method:"POST",
+        body:JSON.stringify({ email:data.get("email"), password:data.get("password"), intent:"owner" })
+      });
+      if (result.requiresOtp) {
+        state.csrf = result.csrfToken;
+        setAdminOtpMode(true, result.email, result.resendAfterSeconds);
+        return;
+      }
       if (result.user.role !== "owner") throw new Error("This account does not have owner access.");
       state.user = result.user;
       state.csrf = result.csrfToken;
@@ -74,8 +120,42 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
-  qsa("[data-admin-auth]").forEach(button => {
-    button.addEventListener("click", () => setAdminAuthMode(button.dataset.adminAuth));
+  qs("#ownerLoginOtpForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    try {
+      const result = await api("/api/auth/verify-email-otp", {
+        method:"POST",
+        body:JSON.stringify({ code:data.get("code") })
+      });
+      if (result.user.role !== "owner") throw new Error("This account does not have owner access.");
+      state.user = result.user;
+      state.csrf = result.csrfToken;
+      await renderAccess();
+    } catch (error) {
+      qs("#ownerLoginOtpError").textContent = error.message;
+    }
+  });
+
+  qs("[data-admin-resend-otp]").addEventListener("click", async () => {
+    try {
+      const result = await api("/api/auth/resend-email-otp", { method:"POST", body:JSON.stringify({}) });
+      qs("#ownerLoginOtpError").textContent = "";
+      startResendCountdown(result.resendAfterSeconds || 60);
+      showToast("A new verification code was sent.");
+    } catch (error) {
+      qs("#ownerLoginOtpError").textContent = error.message;
+    }
+  });
+
+  qs("[data-admin-cancel-otp]").addEventListener("click", async () => {
+    try {
+      await api("/api/auth/cancel-email-otp", { method:"POST", body:JSON.stringify({}) });
+      setAdminOtpMode(false);
+      qs("#ownerLoginOtpError").textContent = "";
+    } catch (error) {
+      qs("#ownerLoginOtpError").textContent = error.message;
+    }
   });
 
   qs("#ownerRegisterForm").addEventListener("submit", async event => {
@@ -90,29 +170,73 @@ document.addEventListener("DOMContentLoaded", async () => {
           password:data.get("password")
         })
       });
-
-      qs("[data-admin-forgot]").addEventListener("click", () => setAdminForgotMode(true));
-      qs("[data-admin-back-login]").addEventListener("click", () => setAdminForgotMode(false));
-      qs("#ownerForgotPasswordForm").addEventListener("submit", async event => {
-        event.preventDefault();
-        const data = new FormData(event.currentTarget);
-        try {
-          await api("/api/auth/forgot-password", {
-            method:"POST",
-            body:JSON.stringify({ email:data.get("email") })
-          });
-          showToast("If that account exists, reset instructions were sent.");
-          setAdminForgotMode(false);
-        } catch (error) {
-          qs("#ownerForgotError").textContent = error.message;
-        }
-      });
-      state.user = result.user;
-      state.csrf = result.csrfToken;
-      await renderAccess();
+      if (result.requiresOtp) {
+        setAdminRegistrationOtpMode(true, result.email, result.resendAfterSeconds);
+        return;
+      }
+      event.currentTarget.reset();
+      qs("#ownerRegisterError").textContent = "";
       showToast(`Admin account created for ${result.user.name}`);
     } catch (error) {
       qs("#ownerRegisterError").textContent = error.message;
+    }
+  });
+
+  qs("#ownerRegisterOtpForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    try {
+      const result = await api("/api/auth/verify-email-otp", {
+        method:"POST",
+        body:JSON.stringify({ code:data.get("code") })
+      });
+      if (!result.createdAdmin) throw new Error("Admin account verification could not be completed.");
+      state.csrf = result.csrfToken;
+      event.currentTarget.reset();
+      qs("#ownerRegisterOtpError").textContent = "";
+      setAdminRegistrationOtpMode(false);
+      qs("#ownerRegisterForm").reset();
+      showToast(`Admin account created for ${result.user.name}`);
+    } catch (error) {
+      qs("#ownerRegisterOtpError").textContent = error.message;
+    }
+  });
+
+  qs("[data-admin-register-resend-otp]").addEventListener("click", async () => {
+    try {
+      const result = await api("/api/auth/resend-email-otp", { method:"POST", body:JSON.stringify({}) });
+      qs("#ownerRegisterOtpError").textContent = "";
+      startResendCountdown(result.resendAfterSeconds || 60, "[data-admin-register-resend-otp]");
+      showToast("A new verification code was sent.");
+    } catch (error) {
+      qs("#ownerRegisterOtpError").textContent = error.message;
+    }
+  });
+
+  qs("[data-admin-register-cancel-otp]").addEventListener("click", async () => {
+    try {
+      await api("/api/auth/cancel-email-otp", { method:"POST", body:JSON.stringify({}) });
+      setAdminRegistrationOtpMode(false);
+      qs("#ownerRegisterOtpError").textContent = "";
+    } catch (error) {
+      qs("#ownerRegisterOtpError").textContent = error.message;
+    }
+  });
+
+  qs("[data-admin-forgot]").addEventListener("click", () => setAdminForgotMode(true));
+  qs("[data-admin-back-login]").addEventListener("click", () => setAdminForgotMode(false));
+  qs("#ownerForgotPasswordForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    try {
+      await api("/api/auth/forgot-password", {
+        method:"POST",
+        body:JSON.stringify({ email:data.get("email") })
+      });
+      showToast("If that account exists, reset instructions were sent.");
+      setAdminForgotMode(false);
+    } catch (error) {
+      qs("#ownerForgotError").textContent = error.message;
     }
   });
 
@@ -121,6 +245,11 @@ document.addEventListener("DOMContentLoaded", async () => {
       await api("/api/auth/logout", { method:"POST" });
     } catch (error) {
       showToast(error.message);
+    }
+    try {
+      await window.JainiFirebaseSignOut?.();
+    } catch (error) {
+      console.warn("Firebase sign-out failed.", error.message);
     }
     state.user = null;
     await renderAccess();
@@ -132,6 +261,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     qs("#adminTitle").textContent = {
       dishes:"Dish management",
       settings:"Cafe settings",
+      team:"Admin team",
       orders:"Order management",
       reservations:"Reservation requests"
     }[button.dataset.adminTab];
@@ -210,4 +340,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   await renderAccess();
+  try {
+    const pendingOtp = await api("/api/auth/pending-email-otp");
+    if (pendingOtp.pending && state.user?.role === "owner" && pendingOtp.role === "owner") {
+      setAdminRegistrationOtpMode(true, pendingOtp.email, pendingOtp.resendAfterSeconds);
+    } else if (pendingOtp.pending && !state.user && pendingOtp.purpose === "login") {
+      setAdminOtpMode(true, pendingOtp.email, pendingOtp.resendAfterSeconds);
+    }
+  } catch (error) {
+    showToast(error.message);
+  }
 });

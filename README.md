@@ -31,6 +31,12 @@ Open `http://localhost:3000`.
 
 For local Windows PostgreSQL, `PGHOST=localhost`, `PGPORT=5432`, and SSL is disabled automatically by the application.
 
+## Android APK
+
+The `android` project packages the hosted site at `https://jaini-food.onrender.com/` as a Trusted Web Activity, preserving its server-backed features and browser sign-in. Open the `android` folder in Android Studio and build an APK, or run `android\gradlew.bat assembleDebug` after installing Java 17 and Android SDK Platform 35. The debug APK is written to `android\app\build\outputs\apk\debug\app-debug.apk`.
+
+The hosted domain needs a Digital Asset Links association with the app's signing certificate for a full-screen Trusted Web Activity. Without that association, Chrome opens the site in its secure Custom Tab fallback.
+
 ## PostgreSQL migration
 
 Existing SQLite application data can be copied into PostgreSQL without deleting records:
@@ -58,9 +64,22 @@ The owner account is created from `OWNER_EMAIL` and `OWNER_PASSWORD`. It can sig
 - Update order statuses
 - Confirm or cancel reservation requests
 
-Additional admin accounts can be created from `/admin?mode=register`. Customer and admin login pages also include Google and GitHub OAuth buttons.
+Additional admin accounts can be created from the protected **Team** section in `/admin` by a signed-in owner. Public admin registration is disabled; the initial owner is provisioned from `OWNER_EMAIL` and `OWNER_PASSWORD`. Customer and admin login pages support Firebase Google sign-in, a legacy Google OAuth fallback, and GitHub OAuth.
 
-Password reset emails require `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` and `MAIL_FROM`.
+### OAuth and password recovery configuration
+
+Set these variables in the Render web service's **Environment** settings, then redeploy:
+
+- Firebase Google sign-in: create a Firebase project, register a web app, and enable **Google** under **Authentication → Sign-in method**. Add `localhost` and `jaini-food.onrender.com` to Firebase Authentication's authorized domains. Set `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID`, and `FIREBASE_APP_ID` from the web app configuration. Set `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY` from a service-account key for that same project in Render; keep the private key only in server environment settings. Literal `\n` sequences in `FIREBASE_PRIVATE_KEY` are converted to newlines.
+- Legacy Google OAuth fallback (optional): `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Set its authorized redirect URI to `https://jaini-food.onrender.com/api/auth/oauth/google/callback`.
+- GitHub OAuth: `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. Set the authorization callback URL to `https://jaini-food.onrender.com/api/auth/oauth/github/callback`.
+- Gmail login verification and password-reset email: `GMAIL_USER` to the full Gmail address, `GMAIL_APP_PASSWORD` to a Google App Password (not the Gmail account password), and `MAIL_FROM` to a sender using that same Gmail address. SMTP uses `smtp.gmail.com:587` with TLS. Keep `EMAIL_OTP_REQUIRED=true` in production.
+
+The browser uses Firebase Authentication's Google provider and sends its ID token to the server over HTTPS. The server verifies the token and revocation state with the Firebase Admin SDK before creating the app's own session; Google sign-in is restricted to verified Google emails. Firebase's public web API key is not a service-account credential. Never put the service-account private key in browser code or commit it. The Firebase account is linked to a Jaini Food account by its verified email; owner sign-in still requires an existing owner account.
+
+Customer registration, owner-authorized admin creation, and customer/owner password login require a 6-digit email code. Codes expire in 5 minutes, are single-use, allow at most 5 attempts, and can be resent after 60 seconds. A new customer session is not created until its registration or login code is verified; an existing owner remains signed in while verifying an added admin's email. Verified Firebase Google sign-in and GitHub sign-in do not require a second email code.
+
+Firebase Google sign-in is available only after both its web configuration and server service-account credentials are set. The legacy OAuth login returns an unavailable response until its provider credentials are configured. Login verification and password reset return explicit configuration errors until Gmail credentials are present. Enable 2-Step Verification in Google Account security to create an App Password. Never commit Firebase service-account keys, OAuth secrets, or email app passwords.
 
 Customer registration always creates a `customer` role. Privileged roles cannot be assigned by a customer.
 
@@ -73,6 +92,11 @@ Customer registration always creates a `customer` role. Privileged roles cannot 
 - `POST /api/reservations`
 - `POST /api/auth/register`
 - `POST /api/auth/login`
+- `GET /api/auth/firebase/config`
+- `POST /api/auth/firebase/google`
+- `POST /api/auth/verify-email-otp`
+- `POST /api/auth/resend-email-otp`
+- `GET /api/auth/pending-email-otp`
 - `POST /api/auth/logout`
 - `GET /api/auth/me`
 - `POST /api/orders`
@@ -97,7 +121,7 @@ npm test
 npm audit --omit=dev
 ```
 
-Tests cover owner authorization, dish management, customer reviews, server-calculated checkout, negative quantity rejection, settings updates and reservation requests.
+Tests cover owner authorization, dish management, Firebase Google token verification and customer/owner role separation, customer reviews, server-calculated checkout, negative quantity rejection, settings updates and reservation requests.
 
 ## Production
 
