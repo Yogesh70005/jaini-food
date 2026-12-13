@@ -19,7 +19,7 @@ A mobile-first, responsive cafe website for Jaini Food in Nimbahera. The project
 
 1. Install Node.js 20 or newer.
 2. Copy `.env.example` to `.env`.
-3. Set `SESSION_SECRET`, `OWNER_EMAIL`, `OWNER_PASSWORD`, `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD`.
+3. Set `SESSION_SECRET`, `OWNER_EMAIL`, `OWNER_PASSWORD`, `OWNER_SIGNUP_CODE`, `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD`.
 4. Run:
 
 ```text
@@ -49,7 +49,7 @@ npm run db:test
 
 ## Owner access
 
-The owner account is created from `OWNER_EMAIL` and `OWNER_PASSWORD`. It can sign in from `/admin` on any device because sessions are stored in SQLite. The owner can:
+The owner account is created from `OWNER_EMAIL` and `OWNER_PASSWORD`. It can sign in from `/admin` on any device because sessions are stored in PostgreSQL. The owner can:
 
 - Add, edit and delete dishes
 - Upload validated dish photos
@@ -57,6 +57,8 @@ The owner account is created from `OWNER_EMAIL` and `OWNER_PASSWORD`. It can sig
 - Edit delivery fee and tax percentage
 - Update order statuses
 - Confirm or cancel reservation requests
+
+Additional admin accounts can be created from `/admin?mode=register`. The form requires `OWNER_SIGNUP_CODE`, so a normal customer cannot create an owner account.
 
 Customer registration always creates a `customer` role. Privileged roles cannot be assigned by a customer.
 
