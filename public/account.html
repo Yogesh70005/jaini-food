@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Sign in to your Jaini Food customer account.">
+  <title>Jaini Food · Customer account</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/shared.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div data-site-header></div>
+  <main id="main">
+    <section class="page-content">
+      <div class="container account-layout">
+        <div class="reveal"><p class="eyebrow">Customer account</p><h1 class="display">Your corner<br><em>of Jaini Food.</em></h1><p>Sign in to leave dish reviews, place orders and view your recent activity.</p></div>
+        <div class="account-form reveal" id="accountGuest">
+          <div class="account-tabs"><button class="active" type="button" data-auth-tab="login">Sign in</button><button type="button" data-auth-tab="register">Create account</button></div>
+          <form id="loginForm">
+            <label class="field">Email<input type="email" name="email" autocomplete="email" required maxlength="120"></label>
+            <label class="field">Password<input type="password" name="password" autocomplete="current-password" required minlength="8" maxlength="72"></label>
+            <p class="form-error" id="loginError" role="alert"></p><button class="button button-dark button-full" type="submit">Sign in</button>
+          </form>
+          <form id="registerForm" hidden>
+            <label class="field">Name<input type="text" name="name" autocomplete="name" required minlength="2" maxlength="60"></label>
+            <label class="field">Email<input type="email" name="email" autocomplete="email" required maxlength="120"></label>
+            <label class="field">Password<input type="password" name="password" autocomplete="new-password" required minlength="8" maxlength="72"></label>
+            <p class="form-error" id="registerError" role="alert"></p><button class="button button-dark button-full" type="submit">Create account</button>
+          </form>
+        </div>
+        <div class="account-user reveal" id="accountUser" hidden>
+          <p class="eyebrow">Signed in</p><h2 id="accountName"></h2><p id="accountEmail"></p>
+          <a class="button button-dark" href="/menu">Browse menu</a>
+          <button class="button button-ghost" id="logoutButton" type="button">Sign out</button>
+          <h3 class="account-orders-title">Recent orders</h3><div class="order-list" id="orderList"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <div data-site-footer></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/shared.js"></script>
+  <script src="/account.js"></script>
+</body>
+</html>

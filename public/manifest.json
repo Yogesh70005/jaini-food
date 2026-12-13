@@ -1,0 +1,11 @@
+{
+  "name": "Jaini Food",
+  "short_name": "Jaini Food",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4efe4",
+  "theme_color": "#12372a",
+  "icons":[
+    {"src":"/images/dish-placeholder.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}
+  ]
+}

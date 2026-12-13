@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Complete your demo Jaini Food cafe order.">
+  <title>Jaini Food · Checkout</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/shared.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div data-site-header></div>
+  <main id="main">
+    <section class="page-content"><div class="container">
+      <div class="section-heading reveal"><div><p class="eyebrow">Demo checkout</p><h1 class="display">Complete<br><em>your order.</em></h1></div><p>No real payment is processed. Totals are calculated by the server.</p></div>
+      <form class="checkout-form reveal" id="checkoutForm">
+        <div class="form-grid">
+          <label class="field">Name<input type="text" name="customerName" autocomplete="name" required maxlength="60"></label>
+          <label class="field">Phone<input type="tel" name="phone" autocomplete="tel" required inputmode="tel" maxlength="15"></label>
+        </div>
+        <label class="field">Order type<select name="orderType"><option value="delivery">Delivery</option><option value="pickup">Pickup</option></select></label>
+        <label class="field" id="addressField">Delivery address<textarea name="address" autocomplete="street-address" maxlength="180"></textarea></label>
+        <label class="field">Payment method<select name="paymentMethod"><option value="upi">UPI demo</option><option value="cash">Cash</option><option value="card">Card demo</option></select></label>
+        <div class="cart-summary checkout-summary"><div><span>Subtotal</span><b id="checkoutSubtotal">₹0</b></div><div><span>Delivery</span><b id="checkoutDelivery">₹0</b></div><div><span>Tax</span><b id="checkoutTax">₹0</b></div><div class="total"><span>Total</span><b id="checkoutTotal">₹0</b></div></div>
+        <p class="form-error" id="checkoutError" role="alert"></p>
+        <button class="button button-dark button-full checkout-submit" type="submit">Place demo order</button>
+      </form>
+    </div></section>
+  </main>
+  <div data-site-footer></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/shared.js"></script>
+  <script src="/checkout.js"></script>
+</body>
+</html>

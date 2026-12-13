@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Explore Jaini Food coffee, tea, cold beverages, burgers, pizza, sandwiches, fast food and desserts.">
+  <title>Jaini Food · Menu</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/shared.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div data-site-header></div>
+  <main id="main">
+    <section class="page-hero">
+      <div class="container reveal"><p class="eyebrow">Coffee, comfort & craving</p><h1 class="display">The menu,<br><em>made to linger.</em></h1><p>From first espresso to late-night dessert, every dish is prepared fresh for the moment.</p></div>
+    </section>
+    <section class="page-content">
+      <div class="container">
+        <div class="menu-toolbar reveal">
+          <div class="category-filters" id="categoryFilters" aria-label="Menu categories"></div>
+          <label class="search-field"><span class="sr-only">Search menu</span><input id="menuSearch" type="search" placeholder="Search the menu..." autocomplete="off"></label>
+        </div>
+        <div class="menu-grid" id="menuGrid" aria-live="polite"></div>
+        <div class="empty-cart" id="emptyMenu" hidden><h2>No dishes found</h2><p>Try another search or category.</p></div>
+      </div>
+    </section>
+  </main>
+  <div data-site-footer></div>
+  <div class="lightbox" id="dishModal" aria-hidden="true">
+    <button type="button" data-close-lightbox aria-label="Close dish">×</button>
+    <article id="dishDetail" class="account-user dish-modal-content"></article>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/shared.js"></script>
+  <script src="/menu.js"></script>
+</body>
+</html>

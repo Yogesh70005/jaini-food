@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Jaini Food owner administration system.">
+  <title>Jaini Food · Owner admin</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/shared.css">
+</head>
+<body class="admin-page">
+  <section id="adminLogin" class="admin-login">
+    <p class="eyebrow">Separate owner system</p><h1>Admin access</h1><p>Sign in with the cafe owner's credentials.</p>
+    <div class="account-tabs" role="tablist">
+      <button class="active" type="button" data-admin-auth="login">Sign in</button>
+      <button type="button" data-admin-auth="register">Create admin account</button>
+    </div>
+    <form id="ownerLoginForm">
+      <label class="field">Owner email<input type="email" name="email" autocomplete="username" required></label>
+      <label class="field">Password<input type="password" name="password" autocomplete="current-password" required minlength="8"></label>
+      <p class="form-error" id="ownerLoginError" role="alert"></p>
+      <button class="button button-dark button-full" type="submit">Open admin system</button>
+    </form>
+    <form id="ownerRegisterForm" hidden>
+      <label class="field">Admin name<input type="text" name="name" autocomplete="name" required minlength="2" maxlength="60"></label>
+      <label class="field">Admin email<input type="email" name="email" autocomplete="email" required maxlength="120"></label>
+      <label class="field">Password<input type="password" name="password" autocomplete="new-password" required minlength="8" maxlength="72"></label>
+      <label class="field">Owner invite code<input type="password" name="inviteCode" autocomplete="off" required maxlength="100"></label>
+      <p class="form-error" id="ownerRegisterError" role="alert"></p>
+      <button class="button button-dark button-full" type="submit">Create admin account</button>
+    </form>
+  </section>
+
+  <div class="admin-shell" id="adminApp" hidden>
+    <aside class="admin-sidebar">
+      <a class="brand" href="/"><span class="brand-mark">JF</span><span><strong>Jaini Food</strong><small>Owner system</small></span></a>
+      <nav class="admin-nav" aria-label="Admin sections">
+        <button class="active" type="button" data-admin-tab="dishes">Dishes</button>
+        <button type="button" data-admin-tab="settings">Cafe settings</button>
+        <button type="button" data-admin-tab="orders">Orders</button>
+        <button type="button" data-admin-tab="reservations">Reservations</button>
+      </nav>
+      <button class="button button-ghost admin-logout" id="adminLogout" type="button">Sign out</button>
+    </aside>
+    <main class="admin-main">
+      <div class="admin-top"><h1 id="adminTitle">Dish management</h1><a class="button button-ghost" href="/">View customer website</a></div>
+
+      <section class="admin-panel active" data-admin-panel="dishes">
+        <div class="admin-card">
+          <h2>Add or edit a dish</h2>
+          <form id="dishForm">
+            <input type="hidden" name="id">
+            <div class="form-grid"><label class="field">Dish name<input type="text" name="name" required minlength="2" maxlength="80"></label><label class="field">Category<input type="text" name="category" required maxlength="40"></label></div>
+            <label class="field">Description<textarea name="description" required minlength="1" maxlength="500"></textarea></label>
+            <label class="field">Price in INR<input type="number" name="price" required min="1" max="10000"></label>
+            <p class="form-error" id="dishError" role="alert"></p><button class="button button-dark" type="submit">Save dish</button>
+          </form>
+        </div>
+        <div class="admin-card"><h2>Current dishes</h2><div class="admin-dishes" id="adminDishes"></div></div>
+      </section>
+
+      <section class="admin-panel" data-admin-panel="settings">
+        <div class="admin-card">
+          <h2>Cafe settings</h2><p>These values update the customer website and checkout.</p>
+          <form id="settingsForm">
+            <div class="form-grid">
+              <label class="field">Cafe name<input name="cafe_name" required></label>
+              <label class="field">Tagline<input name="tagline" required></label>
+              <label class="field">Hero title<input name="hero_title" required></label>
+              <label class="field">Opening hours<input name="opening_hours" required></label>
+              <label class="field">Phone (+91...)<input name="phone" required pattern="\+[0-9]{10,15}"></label>
+              <label class="field">WhatsApp (+91...)<input name="whatsapp" required pattern="\+[0-9]{10,15}"></label>
+              <label class="field">Delivery fee ₹<input name="delivery_fee" required pattern="[0-9]{1,4}"></label>
+              <label class="field">Tax percent<input name="tax_percent" required pattern="[0-9]{1,2}"></label>
+            </div>
+            <label class="field">Hero subtitle<textarea name="hero_subtitle" required></textarea></label>
+            <label class="field">About text<textarea name="about_text" required></textarea></label>
+            <label class="field">Address<textarea name="address" required></textarea></label>
+            <label class="field">Reservation note<textarea name="reservation_note" required></textarea></label>
+            <p class="form-error" id="settingsError" role="alert"></p><button class="button button-dark" type="submit">Save cafe settings</button>
+          </form>
+        </div>
+      </section>
+
+      <section class="admin-panel" data-admin-panel="orders">
+        <div class="admin-card"><h2>Recent orders</h2><table class="admin-table"><thead><tr><th>Order</th><th>Customer</th><th>Total</th><th>Status</th></tr></thead><tbody id="adminOrders"></tbody></table></div>
+      </section>
+
+      <section class="admin-panel" data-admin-panel="reservations">
+        <div class="admin-card"><h2>Reservation requests</h2><table class="admin-table"><thead><tr><th>Guest</th><th>Date / time</th><th>Guests</th><th>Status</th></tr></thead><tbody id="adminReservations"></tbody></table></div>
+      </section>
+    </main>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/shared.js"></script>
+  <script src="/admin.js"></script>
+</body>
+</html>

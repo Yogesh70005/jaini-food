@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Review your Jaini Food cafe order.">
+  <title>Jaini Food · Your cart</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/shared.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div data-site-header></div>
+  <main id="main">
+    <section class="page-hero"><div class="container reveal"><p class="eyebrow">Your order</p><h1 class="display">A few favourites,<br><em>ready to enjoy.</em></h1></div></section>
+    <section class="page-content"><div class="container cart-layout">
+      <div class="cart-list" id="cartList"></div>
+      <aside class="cart-summary" id="cartSummary" hidden><h2>Order summary</h2><div><span>Subtotal</span><b id="cartSubtotal">₹0</b></div><div class="total"><span>Total</span><b id="cartTotal">₹0</b></div><a class="button button-primary button-full cart-checkout" href="/checkout">Continue to checkout</a></aside>
+      <div class="empty-cart" id="emptyCart"><h2>Your cart is hungry</h2><p>Add something fresh from the menu.</p><a class="button button-dark" href="/menu">Explore menu</a></div>
+    </div></section>
+  </main>
+  <div data-site-footer></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/shared.js"></script>
+  <script src="/cart.js"></script>
+</body>
+</html>

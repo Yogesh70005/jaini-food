@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Choose customer or admin login for Jaini Food.">
+  <title>Jaini Food · Login</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/shared.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div data-site-header></div>
+  <main id="main">
+    <section class="page-hero">
+      <div class="container reveal">
+        <p class="eyebrow">Jaini Food access</p>
+        <h1 class="display">Choose your<br><em>login.</em></h1>
+        <p>Customers can manage their account and reviews. Cafe owners can manage the complete website from the separate admin system.</p>
+      </div>
+    </section>
+    <section class="page-content">
+      <div class="container login-choice-grid">
+        <article class="login-choice reveal">
+          <p class="eyebrow">For customers</p>
+          <h2 class="display">Customer<br><em>login.</em></h2>
+          <p>Sign in or create a customer account to leave dish reviews, place orders and view recent orders.</p>
+          <div class="choice-actions">
+            <a class="button button-dark" href="/account">Customer login <span>→</span></a>
+            <a class="button button-ghost" href="/account?mode=register">Create account <span>＋</span></a>
+          </div>
+        </article>
+        <article class="login-choice login-choice-owner reveal">
+          <p class="eyebrow">For the cafe owner</p>
+          <h2 class="display">Admin<br><em>login.</em></h2>
+          <p>Open the separate owner dashboard to edit dishes, photos, prices, cafe details, time, orders and reservations.</p>
+          <div class="choice-actions">
+            <a class="button button-primary" href="/admin">Admin login <span>→</span></a>
+            <a class="button button-ghost button-ghost-light" href="/admin?mode=register">Create admin account <span>＋</span></a>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+  <div data-site-footer></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/shared.js"></script>
+</body>
+</html>

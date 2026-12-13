@@ -1,0 +1,48 @@
+services:
+  - type: web
+    name: jaini-food
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_ORIGIN
+        value: https://jaini-food.onrender.com
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: OWNER_EMAIL
+        sync: false
+      - key: OWNER_PASSWORD
+        sync: false
+      - key: OWNER_SIGNUP_CODE
+        sync: false
+      - key: PGHOST
+        fromDatabase:
+          name: jaini-food-db
+          property: host
+      - key: PGPORT
+        fromDatabase:
+          name: jaini-food-db
+          property: port
+      - key: PGDATABASE
+        fromDatabase:
+          name: jaini-food-db
+          property: database
+      - key: PGUSER
+        fromDatabase:
+          name: jaini-food-db
+          property: user
+      - key: PGPASSWORD
+        fromDatabase:
+          name: jaini-food-db
+          property: password
+      - key: PGSSL
+        value: "true"
+
+databases:
+  - name: jaini-food-db
+    plan: free
+    databaseName: jaini_food
+    user: jaini_food
