@@ -32,7 +32,7 @@ async function createApp(options = {}) {
   if (!sessionSecret) throw new Error("SESSION_SECRET is required in production.");
   if (!ownerEmail || !ownerPassword) throw new Error("OWNER_EMAIL and OWNER_PASSWORD are required.");
 
-  if (!options.uploadBucket) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  if (!options.uploadBucket && !options.disableLocalUploads) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   const databaseDialect = String(options.databaseDialect || options.dialect || process.env.DB_DIALECT || "postgres").toLowerCase();
   const databaseConnectionOptions = databaseDialect === "mysql"
     ? {
@@ -45,7 +45,9 @@ async function createApp(options = {}) {
       password: options.password ?? options.mysql?.password ?? process.env.MYSQLPASSWORD ?? process.env.MYSQL_PASSWORD,
       ssl: options.ssl ?? options.mysql?.ssl
     }
-    : {
+    : databaseDialect === "d1"
+      ? { d1:options.d1 }
+      : {
       ...(options.postgres || {}),
       host: options.host || options.postgres?.host || process.env.PGHOST || "localhost",
       port: options.port || options.postgres?.port || process.env.PGPORT || 5432,
@@ -60,7 +62,7 @@ async function createApp(options = {}) {
     skipSchemaInitialization: options.skipDatabaseSetup,
     ownerEmail,
     ownerPassword
-  });
+    });
 
   const app = express();
   app.disable("x-powered-by");
@@ -274,6 +276,14 @@ async function createApp(options = {}) {
     await sendEmail({ from:mailFrom(), to:email, ...content });
   }
 
+  async function getOtpRetryAfterD1(email) {
+    const cooldown = await db.prepare(`
+      SELECT MAX(0, CAST(strftime('%s', last_sent_at) + ? - strftime('%s', 'now') AS INTEGER)) AS retry_after_seconds
+      FROM email_otp_rate_limits WHERE email=?
+    `).get(otpResendCooldownSeconds, email);
+    return Number(cooldown?.retry_after_seconds || 0);
+  }
+
   async function issueEmailOtp({ purpose, userId = null, email, name = null, passwordHash = null, pendingRole = "customer" }) {
     if (!smtpConfigured) {
       const error = new Error("Email verification is not configured.");
@@ -284,37 +294,102 @@ async function createApp(options = {}) {
     const challengeId = crypto.randomBytes(24).toString("hex");
     const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
     const codeHash = otpCodeHash(code);
-    const created = await db.transaction(async tx => {
-      if (tx.dialect === "mysql") await tx.lockOtpEmail(email);
-      else await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get(email);
-      const latest = await tx.prepare(`
-        SELECT last_sent_at
-        FROM email_otp_challenges
-        WHERE email=? AND used_at IS NULL AND expires_at>NOW() AND attempts<5
-        ORDER BY last_sent_at DESC
-        LIMIT 1
-      `).get(email);
-      if (latest) {
-        const seconds = Math.floor((Date.now() - new Date(latest.last_sent_at).getTime()) / 1000);
-        if (seconds < otpResendCooldownSeconds) {
-          return { retryAfterSeconds:otpResendCooldownSeconds - Math.max(0, seconds) };
+    let ratePermitToken;
+    let created;
+    if (db.dialect === "d1") {
+      ratePermitToken = crypto.randomBytes(24).toString("hex");
+      const results = await db.batch([
+        {
+          sql:`
+            INSERT INTO email_otp_rate_limits(email, last_sent_at, permit_token)
+            VALUES (?, CURRENT_TIMESTAMP, ?)
+            ON CONFLICT(email) DO UPDATE SET
+              last_sent_at=CURRENT_TIMESTAMP,
+              permit_token=excluded.permit_token
+            WHERE email_otp_rate_limits.last_sent_at <= datetime('now', ?)
+            RETURNING permit_token
+          `,
+          params:[email, ratePermitToken, `-${otpResendCooldownSeconds} seconds`]
+        },
+        {
+          sql:`
+            DELETE FROM email_otp_challenges
+            WHERE email=? AND purpose=? AND used_at IS NULL
+              AND EXISTS (
+                SELECT 1 FROM email_otp_rate_limits
+                WHERE email=? AND permit_token=?
+              )
+          `,
+          params:[email, purpose, email, ratePermitToken]
+        },
+        {
+          sql:"DELETE FROM email_otp_challenges WHERE expires_at < datetime('now', '-1 day')"
+        },
+        {
+          sql:`
+            INSERT INTO email_otp_challenges(
+              id, purpose, pending_role, user_id, email, pending_name, pending_password_hash, code_hash, expires_at, last_sent_at
+            )
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+5 minutes'), CURRENT_TIMESTAMP
+            WHERE EXISTS (
+              SELECT 1 FROM email_otp_rate_limits
+              WHERE email=? AND permit_token=?
+            )
+          `,
+          params:[
+            challengeId, purpose, pendingRole, userId, email, name, passwordHash, codeHash,
+            email, ratePermitToken
+          ]
         }
+      ]);
+      if (results[3].changes) {
+        created = { id:challengeId };
+      } else {
+        created = { retryAfterSeconds:await getOtpRetryAfterD1(email) };
       }
-      await tx.prepare("DELETE FROM email_otp_challenges WHERE email=? AND purpose=? AND used_at IS NULL").run(email, purpose);
-      await tx.prepare("DELETE FROM email_otp_challenges WHERE expires_at < NOW() - INTERVAL '1 day'").run();
-      await tx.prepare(`
-        INSERT INTO email_otp_challenges(
-          id, purpose, pending_role, user_id, email, pending_name, pending_password_hash, code_hash, expires_at, last_sent_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW() + INTERVAL '5 minutes', NOW())
-      `).run(challengeId, purpose, pendingRole, userId, email, name, passwordHash, codeHash);
-      return { id:challengeId };
-    });
+    } else {
+      created = await db.transaction(async tx => {
+        if (tx.dialect === "mysql") await tx.lockOtpEmail(email);
+        else await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get(email);
+        const latest = await tx.prepare(`
+          SELECT last_sent_at
+          FROM email_otp_challenges
+          WHERE email=? AND used_at IS NULL AND expires_at>NOW() AND attempts<5
+          ORDER BY last_sent_at DESC
+          LIMIT 1
+        `).get(email);
+        if (latest) {
+          const seconds = Math.floor((Date.now() - new Date(latest.last_sent_at).getTime()) / 1000);
+          if (seconds < otpResendCooldownSeconds) {
+            return { retryAfterSeconds:otpResendCooldownSeconds - Math.max(0, seconds) };
+          }
+        }
+        await tx.prepare("DELETE FROM email_otp_challenges WHERE email=? AND purpose=? AND used_at IS NULL").run(email, purpose);
+        await tx.prepare("DELETE FROM email_otp_challenges WHERE expires_at < NOW() - INTERVAL '1 day'").run();
+        await tx.prepare(`
+          INSERT INTO email_otp_challenges(
+            id, purpose, pending_role, user_id, email, pending_name, pending_password_hash, code_hash, expires_at, last_sent_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW() + INTERVAL '5 minutes', NOW())
+        `).run(challengeId, purpose, pendingRole, userId, email, name, passwordHash, codeHash);
+        return { id:challengeId };
+      });
+    }
     if (created.retryAfterSeconds) return created;
 
     try {
       await sendOtpEmail(email, code, purpose);
     } catch (error) {
-      await db.prepare("UPDATE email_otp_challenges SET used_at=NOW() WHERE id=?").run(challengeId);
+      if (db.dialect === "d1") {
+        await db.batch([
+          { sql:"UPDATE email_otp_challenges SET used_at=CURRENT_TIMESTAMP WHERE id=?", params:[challengeId] },
+          {
+            sql:"DELETE FROM email_otp_rate_limits WHERE email=? AND permit_token=?",
+            params:[email, ratePermitToken]
+          }
+        ]);
+      } else {
+        await db.prepare("UPDATE email_otp_challenges SET used_at=NOW() WHERE id=?").run(challengeId);
+      }
       throw error;
     }
     return created;
@@ -588,6 +663,67 @@ async function createApp(options = {}) {
 
   async function authenticateOAuth(provider, profile, intent) {
     if (!profile.emailVerified) throw new Error("The provider email is not verified.");
+    if (db.dialect === "d1") {
+      let user = await db.prepare(`
+        SELECT u.id, u.name, u.email, u.role
+        FROM provider_accounts p JOIN users u ON u.id=p.user_id
+        WHERE p.provider=? AND p.provider_user_id=?
+      `).get(provider, profile.providerId);
+
+      if (!user) {
+        const accountByEmail = await db.prepare("SELECT id, name, email, role FROM users WHERE email=?")
+          .get(profile.email);
+        if (!accountByEmail && intent === "owner") {
+          throw new Error("No owner account matches this provider email.");
+        }
+
+        const statements = [];
+        if (accountByEmail) {
+          statements.push({
+            sql:"UPDATE users SET email_verified=TRUE WHERE id=?",
+            params:[accountByEmail.id]
+          });
+        } else {
+          statements.push({
+            sql:`
+              INSERT INTO users(name, email, password_hash, role, email_verified)
+              VALUES (?, ?, ?, 'customer', TRUE)
+              ON CONFLICT(email) DO NOTHING
+            `,
+            params:[
+              profile.name,
+              profile.email,
+              bcrypt.hashSync(crypto.randomBytes(32).toString("hex"), 12)
+            ]
+          });
+        }
+        statements.push({
+          sql:`
+            INSERT INTO provider_accounts(provider, provider_user_id, user_id)
+            SELECT ?, ?, id FROM users WHERE email=?
+            ON CONFLICT(provider, provider_user_id) DO NOTHING
+          `,
+          params:[provider, profile.providerId, profile.email]
+        });
+        await db.batch(statements);
+        user = await db.prepare(`
+          SELECT u.id, u.name, u.email, u.role
+          FROM provider_accounts p JOIN users u ON u.id=p.user_id
+          WHERE p.provider=? AND p.provider_user_id=?
+        `).get(provider, profile.providerId);
+        if (!user) throw new Error("This provider identity is already linked.");
+      }
+
+      if (user.email.toLowerCase() !== profile.email) {
+        throw new Error("The verified provider email does not match the linked account.");
+      }
+      if (intent === "owner" && user.role !== "owner") {
+        throw new Error("This provider account does not have owner access.");
+      }
+      await db.prepare("UPDATE users SET email_verified=TRUE WHERE id=?").run(user.id);
+      return user;
+    }
+
     return db.transaction(async tx => {
       let user = await tx.prepare(`
         SELECT u.id, u.name, u.email, u.role
@@ -818,19 +954,45 @@ async function createApp(options = {}) {
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Invalid reset details." });
     const tokenHash = crypto.createHash("sha256").update(parsed.data.token).digest("hex");
-    const reset = await db.transaction(async tx => {
-      const token = await tx.prepare(`
-        SELECT user_id FROM password_reset_tokens
-        WHERE token_hash=? AND used_at IS NULL AND expires_at > NOW()
-        FOR UPDATE
-      `).get(tokenHash);
-      if (!token) return null;
-      await tx.prepare("UPDATE users SET password_hash=? WHERE id=?")
-        .run(bcrypt.hashSync(parsed.data.password, 12), token.user_id);
-      await tx.prepare("UPDATE password_reset_tokens SET used_at=NOW() WHERE user_id=? AND used_at IS NULL")
-        .run(token.user_id);
-      return token;
-    });
+    const newPasswordHash = bcrypt.hashSync(parsed.data.password, 12);
+    let reset;
+    if (db.dialect === "d1") {
+      const results = await db.batch([
+        {
+          sql:`
+            UPDATE users SET password_hash=?
+            WHERE id=(
+              SELECT user_id FROM password_reset_tokens
+              WHERE token_hash=? AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP
+            )
+            RETURNING id AS user_id
+          `,
+          params:[newPasswordHash, tokenHash]
+        },
+        {
+          sql:`
+            UPDATE password_reset_tokens SET used_at=CURRENT_TIMESTAMP
+            WHERE token_hash=? AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP
+          `,
+          params:[tokenHash]
+        }
+      ]);
+      reset = results[0].rows[0] ? { user_id:results[0].rows[0].user_id } : null;
+    } else {
+      reset = await db.transaction(async tx => {
+        const token = await tx.prepare(`
+          SELECT user_id FROM password_reset_tokens
+          WHERE token_hash=? AND used_at IS NULL AND expires_at > NOW()
+          FOR UPDATE
+        `).get(tokenHash);
+        if (!token) return null;
+        await tx.prepare("UPDATE users SET password_hash=? WHERE id=?")
+          .run(newPasswordHash, token.user_id);
+        await tx.prepare("UPDATE password_reset_tokens SET used_at=NOW() WHERE user_id=? AND used_at IS NULL")
+          .run(token.user_id);
+        return token;
+      });
+    }
     if (!reset) return res.status(400).json({ error: "Reset link is invalid or expired." });
     const account = await db.prepare("SELECT email FROM users WHERE id=?").get(reset.user_id);
     try {
@@ -918,13 +1080,97 @@ async function createApp(options = {}) {
     });
   });
 
+  async function verifyEmailOtpD1(challengeId, code, sessionData) {
+    const challenge = await db.prepare(`
+      SELECT * FROM email_otp_challenges
+      WHERE id=? AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP AND attempts<5
+    `).get(challengeId);
+    if (!challenge) return { status:"invalid" };
+
+    if (challenge.purpose === "registration" && challenge.pending_role === "owner") {
+      const creatorId = sessionData.adminRegistrationOwnerId;
+      if (!creatorId || String(creatorId) !== String(sessionData.userId)) return { status:"unauthorized" };
+      const creator = await db.prepare("SELECT role FROM users WHERE id=?").get(creatorId);
+      if (!creator || creator.role !== "owner") return { status:"unauthorized" };
+    }
+
+    const providedHash = Buffer.from(otpCodeHash(code), "hex");
+    const savedHash = Buffer.from(challenge.code_hash, "hex");
+    if (providedHash.length !== savedHash.length || !crypto.timingSafeEqual(providedHash, savedHash)) {
+      const failures = await db.batch([{
+        sql:`
+          UPDATE email_otp_challenges
+          SET attempts=attempts+1,
+              used_at=CASE WHEN attempts>=4 THEN CURRENT_TIMESTAMP ELSE used_at END
+          WHERE id=? AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP AND attempts<5
+          RETURNING attempts
+        `,
+        params:[challengeId]
+      }]);
+      return {
+        status:"invalid",
+        exhausted:Number(failures[0].rows[0]?.attempts || 0) >= 5
+      };
+    }
+
+    const verificationToken = crypto.randomBytes(24).toString("hex");
+    const ownerRegistration = challenge.purpose === "registration" && challenge.pending_role === "owner";
+    const claimSql = ownerRegistration
+      ? `
+        UPDATE email_otp_challenges
+        SET used_at=CURRENT_TIMESTAMP, verification_token=?
+        WHERE id=? AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP AND attempts<5
+          AND code_hash=? AND EXISTS (SELECT 1 FROM users WHERE id=? AND role='owner')
+        RETURNING id
+      `
+      : `
+        UPDATE email_otp_challenges
+        SET used_at=CURRENT_TIMESTAMP, verification_token=?
+        WHERE id=? AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP AND attempts<5
+          AND code_hash=?
+        RETURNING id
+      `;
+    const claimParams = ownerRegistration
+      ? [verificationToken, challengeId, challenge.code_hash, sessionData.adminRegistrationOwnerId]
+      : [verificationToken, challengeId, challenge.code_hash];
+    const completeSql = challenge.purpose === "registration"
+      ? `
+        INSERT INTO users(name, email, password_hash, role, email_verified)
+        SELECT pending_name, email, pending_password_hash, pending_role, TRUE
+        FROM email_otp_challenges
+        WHERE id=? AND verification_token=? AND purpose='registration'
+        ON CONFLICT(email) DO NOTHING
+        RETURNING id, name, email, role
+      `
+      : `
+        UPDATE users SET email_verified=TRUE
+        WHERE id=(
+          SELECT user_id FROM email_otp_challenges
+          WHERE id=? AND verification_token=? AND purpose='login'
+        )
+        RETURNING id, name, email, role
+      `;
+    const results = await db.batch([
+      { sql:claimSql, params:claimParams },
+      { sql:completeSql, params:[challengeId, verificationToken] }
+    ]);
+    if (!results[0].rows.length) return { status:"invalid" };
+    const user = results[1].rows[0];
+    if (!user) {
+      return { status:challenge.purpose === "registration" ? "duplicate" : "invalid" };
+    }
+    return { status:"verified", user, registered:challenge.purpose === "registration" };
+  }
+
   app.post("/api/auth/verify-email-otp", authLimiter, async (req, res, next) => {
     try {
       const parsed = z.object({ code:z.string().regex(/^\d{6}$/) }).safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: "Enter the 6-digit verification code." });
       const challengeId = req.session.emailOtpChallengeId;
       if (!challengeId) return res.status(400).json({ error:"No verification is pending." });
-      const result = await db.transaction(async tx => {
+      const result = db.dialect === "d1"
+        ? await verifyEmailOtpD1(challengeId, parsed.data.code, req.session)
+        : await db.transaction(async tx => {
         const challenge = await tx.prepare(`
           SELECT * FROM email_otp_challenges
           WHERE id=? AND used_at IS NULL AND expires_at>NOW() AND attempts<5
@@ -1027,26 +1273,74 @@ async function createApp(options = {}) {
       return res.status(400).json({ error:"The code expired. Start again to request a new one." });
     }
 
-    const updated = await db.transaction(async tx => {
-      await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get(challenge.email);
-      const current = await tx.prepare(`
-        SELECT last_sent_at FROM email_otp_challenges
-        WHERE id=? AND used_at IS NULL AND expires_at>NOW() AND attempts<5
-        FOR UPDATE
-      `).get(challengeId);
-      if (!current) return { invalid:true };
-      const seconds = Math.floor((Date.now() - new Date(current.last_sent_at).getTime()) / 1000);
-      if (seconds < otpResendCooldownSeconds) {
-        return { retryAfterSeconds:otpResendCooldownSeconds - Math.max(0, seconds) };
-      }
+    let updated;
+    if (db.dialect === "d1") {
+      const permitToken = crypto.randomBytes(24).toString("hex");
       const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
-      await tx.prepare(`
-        UPDATE email_otp_challenges
-        SET code_hash=?, expires_at=NOW() + INTERVAL '5 minutes', last_sent_at=NOW()
-        WHERE id=?
-      `).run(otpCodeHash(code), challengeId);
-      return { code };
-    });
+      const results = await db.batch([
+        {
+          sql:`
+            INSERT INTO email_otp_rate_limits(email, last_sent_at, permit_token)
+            VALUES (?, CURRENT_TIMESTAMP, ?)
+            ON CONFLICT(email) DO UPDATE SET
+              last_sent_at=CURRENT_TIMESTAMP,
+              permit_token=excluded.permit_token
+            WHERE email_otp_rate_limits.last_sent_at <= datetime('now', ?)
+              AND EXISTS (
+                SELECT 1 FROM email_otp_challenges
+                WHERE id=? AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP AND attempts<5
+              )
+            RETURNING permit_token
+          `,
+          params:[
+            challenge.email, permitToken, `-${otpResendCooldownSeconds} seconds`, challengeId
+          ]
+        },
+        {
+          sql:`
+            UPDATE email_otp_challenges
+            SET code_hash=?, expires_at=datetime('now', '+5 minutes'), last_sent_at=CURRENT_TIMESTAMP
+            WHERE id=? AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP AND attempts<5
+              AND EXISTS (
+                SELECT 1 FROM email_otp_rate_limits
+                WHERE email=? AND permit_token=?
+              )
+            RETURNING id
+          `,
+          params:[otpCodeHash(code), challengeId, challenge.email, permitToken]
+        }
+      ]);
+      if (!results[0].rows.length) {
+        updated = { retryAfterSeconds:await getOtpRetryAfterD1(challenge.email) };
+      } else if (!results[1].rows.length) {
+        await db.prepare("DELETE FROM email_otp_rate_limits WHERE email=? AND permit_token=?")
+          .run(challenge.email, permitToken);
+        updated = { invalid:true };
+      } else {
+        updated = { code, permitToken };
+      }
+    } else {
+      updated = await db.transaction(async tx => {
+        await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get(challenge.email);
+        const current = await tx.prepare(`
+          SELECT last_sent_at FROM email_otp_challenges
+          WHERE id=? AND used_at IS NULL AND expires_at>NOW() AND attempts<5
+          FOR UPDATE
+        `).get(challengeId);
+        if (!current) return { invalid:true };
+        const seconds = Math.floor((Date.now() - new Date(current.last_sent_at).getTime()) / 1000);
+        if (seconds < otpResendCooldownSeconds) {
+          return { retryAfterSeconds:otpResendCooldownSeconds - Math.max(0, seconds) };
+        }
+        const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
+        await tx.prepare(`
+          UPDATE email_otp_challenges
+          SET code_hash=?, expires_at=NOW() + INTERVAL '5 minutes', last_sent_at=NOW()
+          WHERE id=?
+        `).run(otpCodeHash(code), challengeId);
+        return { code };
+      });
+    }
     if (updated.invalid) {
       delete req.session.emailOtpChallengeId;
       delete req.session.adminRegistrationOwnerId;
@@ -1061,7 +1355,17 @@ async function createApp(options = {}) {
     try {
       await sendOtpEmail(challenge.email, updated.code, challenge.purpose);
     } catch (error) {
-      await db.prepare("UPDATE email_otp_challenges SET used_at=NOW() WHERE id=?").run(challengeId);
+      if (db.dialect === "d1") {
+        await db.batch([
+          { sql:"UPDATE email_otp_challenges SET used_at=CURRENT_TIMESTAMP WHERE id=?", params:[challengeId] },
+          {
+            sql:"DELETE FROM email_otp_rate_limits WHERE email=? AND permit_token=?",
+            params:[challenge.email, updated.permitToken]
+          }
+        ]);
+      } else {
+        await db.prepare("UPDATE email_otp_challenges SET used_at=NOW() WHERE id=?").run(challengeId);
+      }
       delete req.session.emailOtpChallengeId;
       delete req.session.adminRegistrationOwnerId;
       console.error("OTP resend email delivery failed.", error?.code || "unknown error");
@@ -1114,14 +1418,25 @@ async function createApp(options = {}) {
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Invalid cafe settings." });
-    await db.transaction(async tx => {
-      for (const [key, value] of Object.entries(parsed.data)) {
-        await tx.prepare(`
+    const updates = Object.entries(parsed.data);
+    if (db.dialect === "d1") {
+      await db.batch(updates.map(([key, value]) => ({
+        sql:`
           INSERT INTO settings(key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
-        `).run(key, value);
-      }
-    });
+        `,
+        params:[key, value]
+      })));
+    } else {
+      await db.transaction(async tx => {
+        for (const [key, value] of updates) {
+          await tx.prepare(`
+            INSERT INTO settings(key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
+          `).run(key, value);
+        }
+      });
+    }
     res.json({ settings: await getSettings() });
   });
 
@@ -1218,6 +1533,9 @@ async function createApp(options = {}) {
 
   app.post("/api/admin/dishes/:id/photo", requireAuth, requireOwner, upload.single("photo"), async (req, res, next) => {
     try {
+      if (options.disableLocalUploads && !options.uploadBucket) {
+        return res.status(503).json({ error:"Image uploads are not configured on this server." });
+      }
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id < 1 || !req.file) return res.status(400).json({ error: "A valid dish image is required." });
       const { fileTypeFromBuffer } = await import("file-type");
@@ -1271,7 +1589,45 @@ async function createApp(options = {}) {
     }
 
     try {
-      const order = await db.transaction(async tx => {
+      let order;
+      if (db.dialect === "d1") {
+        let subtotal = 0;
+        const items = [];
+        for (const item of parsed.data.items) {
+          const dish = await db.prepare("SELECT id, name, price FROM dishes WHERE id = ?").get(item.id);
+          if (!dish) throw new Error("A dish in the cart is no longer available.");
+          subtotal += dish.price * item.quantity;
+          items.push({ ...item, name:dish.name, unitPrice:dish.price });
+        }
+        const settings = await getSettings();
+        const deliveryFee = parsed.data.orderType === "delivery" ? Number(settings.delivery_fee || 30) : 0;
+        const tax = Math.round(subtotal * (Number(settings.tax_percent || 5) / 100));
+        const total = subtotal + deliveryFee + tax;
+        const orderId = `JF${crypto.randomBytes(5).toString("hex").toUpperCase()}`;
+        const statements = [{
+          sql:`
+            INSERT INTO orders(id,user_id,customer_name,phone,address,order_type,subtotal,delivery_fee,tax,total,payment_method,payment_status,idempotency_key)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+          `,
+          params:[
+            orderId, req.user.id, parsed.data.customerName, parsed.data.phone, parsed.data.address || null,
+            parsed.data.orderType, subtotal, deliveryFee, tax, total, parsed.data.paymentMethod, "demo",
+            idempotencyKey || null
+          ]
+        }];
+        for (const item of items) {
+          statements.push({
+            sql:`
+              INSERT INTO order_items(order_id,dish_id,dish_name,quantity,unit_price,line_total)
+              VALUES(?,?,?,?,?,?)
+            `,
+            params:[orderId, item.id, item.name, item.quantity, item.unitPrice, item.unitPrice * item.quantity]
+          });
+        }
+        await db.batch(statements);
+        order = { id:orderId, subtotal, deliveryFee, tax, total, status:"received", paymentStatus:"demo" };
+      } else {
+        order = await db.transaction(async tx => {
         let subtotal = 0;
         const items = [];
         for (const item of parsed.data.items) {
@@ -1297,9 +1653,14 @@ async function createApp(options = {}) {
           `).run(orderId, item.id, item.name, item.quantity, item.unitPrice, item.unitPrice * item.quantity);
         }
         return { id: orderId, subtotal, deliveryFee, tax, total, status: "received", paymentStatus: "demo" };
-      });
+        });
+      }
       res.status(201).json({ order });
     } catch (error) {
+      if (idempotencyKey) {
+        const existing = await db.prepare("SELECT id, total FROM orders WHERE idempotency_key = ?").get(idempotencyKey);
+        if (existing) return res.status(200).json({ order:existing });
+      }
       res.status(400).json({ error: error.message || "Unable to place order." });
     }
   });

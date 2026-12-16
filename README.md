@@ -40,9 +40,9 @@ For local MySQL, use `MYSQLHOST=127.0.0.1`, `MYSQLPORT=3306`, `MYSQLDATABASE=jai
 
 ## Cloudflare Workers
 
-The project includes a Cloudflare Workers entry point that runs the Express app, serves public files through Workers Assets, stores uploaded photos in R2, and connects to production MySQL through Hyperdrive. See [DEPLOYMENT.md](./DEPLOYMENT.md#cloudflare-workers) for account setup and deployment steps.
+The project includes a Cloudflare Workers entry point that runs the Express app and uses Cloudflare D1 for persistent data. Uploaded photos require an optional R2 bucket. See [DEPLOYMENT.md](./DEPLOYMENT.md#cloudflare-workers) for account setup and deployment steps.
 
-Local Worker testing uses `.dev.vars`; copy `.dev.vars.example` and add your local MySQL and Firebase settings. This file is ignored by Git.
+Local Worker testing uses `.dev.vars`; copy `.dev.vars.example` and add your Firebase settings. Apply D1 migrations with `npm run db:init:worker`. This file is ignored by Git.
 
 ## Android APK
 

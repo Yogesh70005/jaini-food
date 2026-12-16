@@ -3,6 +3,7 @@
 const bcrypt = require("bcryptjs");
 const { Pool, types } = require("pg");
 const { initializeMySqlDatabase, MySqlDatabase, mysqlConfig, toMySqlSql } = require("./mysql-db");
+const { D1Database, initializeD1Database, toD1Sql } = require("./d1-db");
 
 types.setTypeParser(20, value => Number(value));
 
@@ -111,6 +112,9 @@ function postgresConfig(options = {}) {
 
 async function initializeDatabase(options = {}) {
   const dialect = String(options.dialect || process.env.DB_DIALECT || "postgres").toLowerCase();
+  if (dialect === "d1") {
+    return initializeD1Database(options, { initialDishes, initialSettings });
+  }
   if (dialect === "mysql") {
     return initializeMySqlDatabase(options, { initialDishes, initialSettings });
   }
@@ -306,6 +310,8 @@ module.exports = {
   initializeDatabase,
   PostgresDatabase,
   postgresConfig,
+  D1Database,
+  toD1Sql,
   MySqlDatabase,
   mysqlConfig,
   toMySqlSql

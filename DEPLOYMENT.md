@@ -31,13 +31,13 @@ The free Render PostgreSQL database expires after 30 days. Back up the database 
 
 ## Cloudflare Workers
 
-The repository includes a Workers entry point, static asset binding, R2 photo storage, and a MySQL Hyperdrive binding. Cloudflare requires a Cloudflare account and an existing MySQL database reachable by Hyperdrive; the MySQL server at `127.0.0.1` on a developer PC is for local testing only. Do not expose a local MySQL port to the public internet.
+The repository includes a Workers entry point, static asset binding, and a D1 database binding. D1 is Cloudflare's SQLite-compatible managed database, so no external MySQL server or public database port is required. R2 photo storage is optional; without an R2 bucket, dish-image uploads return a clear service-unavailable response.
 
 ### Test locally
 
 1. Copy `.dev.vars.example` to `.dev.vars`.
-2. Set the local MySQL connection URL, owner credentials, and Firebase web configuration in `.dev.vars`. Local Firebase token verification does not require the Admin service-account key; revocation checks are disabled during local development. Keep this file private; it is ignored by Git.
-3. Initialize the local MySQL schema and starter data, then run the Worker locally:
+2. Set owner credentials and Firebase web configuration in `.dev.vars`. Local Firebase token verification does not require the Admin service-account key; revocation checks are disabled during local development. Keep this file private; it is ignored by Git.
+3. Apply the local D1 schema, then run the Worker locally. The first request initializes the owner, starter menu, and settings:
 
 ```text
 npm run db:init:worker
@@ -46,18 +46,28 @@ npm run dev:worker
 
 ### Deploy
 
-1. Create a production MySQL database with your database provider. In Cloudflare, create a Hyperdrive configuration pointing to that database. Use the provider's recommended TLS and network access settings.
-2. Replace the placeholder Hyperdrive ID in `wrangler.jsonc` with the ID from Cloudflare.
-3. Create the R2 bucket named `jaini-food-uploads` (or update the name in `wrangler.jsonc`).
-4. Put the schema and starter data in the production MySQL database by temporarily setting `MYSQL_URL` in `.dev.vars` to the production database URL and running `npm run db:init:worker`. Restore the local URL afterward. The initializer creates missing tables and does not delete existing records.
-5. In Firebase Console, enable Google under **Authentication → Sign-in method**, and add the deployed `workers.dev` hostname (and any custom hostname) to **Authentication → Settings → Authorized domains**. Create a Firebase Admin service-account key for the same project; production token revocation checks require it.
-6. Log in using `npx wrangler login`. Configure Worker variables/secrets in the Cloudflare dashboard (or with `npx wrangler secret put`): `APP_ORIGIN`, `SESSION_SECRET`, `OWNER_EMAIL`, `OWNER_PASSWORD`, all six `FIREBASE_*` web config values, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY`. Add SMTP variables if email verification and password reset are needed. Never commit service-account credentials or paste them into chat.
+1. Log in with `npx wrangler login`, then create the Cloudflare D1 database:
+
+```text
+npx wrangler d1 create jaini-food
+```
+
+2. Copy the returned database ID into the `database_id` field in `wrangler.jsonc`.
+3. Apply the schema to the remote database:
+
+```text
+npm run db:init:worker:remote
+```
+
+4. In Firebase Console, add the deployed `workers.dev` hostname (and any custom hostname) to **Authentication → Settings → Authorized domains**. Google sign-in is managed by Firebase Authentication. Create a Firebase Admin service-account key for the same project; production token revocation checks require it.
+5. Configure Worker variables/secrets in the Cloudflare dashboard (or with `npx wrangler secret put`): `APP_ORIGIN`, `SESSION_SECRET`, `OWNER_EMAIL`, `OWNER_PASSWORD`, all six `FIREBASE_*` web config values, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY`. Add SMTP variables if email verification and password reset are needed. Never commit service-account credentials or paste them into chat.
+6. To enable dish-photo uploads, enable R2 and bind an R2 bucket as `UPLOADS`. This is optional for the rest of the app.
 7. Deploy:
 
 ```text
 npm run deploy:worker
 ```
 
-Cloudflare Workers runs the Express server with Node.js compatibility, while Hyperdrive connects to the managed MySQL database. Uploaded images persist in R2. The Worker skips schema creation at runtime; run the initializer before deployment. Cloudflare account login, the Hyperdrive ID, the production MySQL URL, Firebase service-account credentials, and deployment authorization must be supplied by an account owner.
+Cloudflare Workers runs the Express server with Node.js compatibility and D1 provides the database. Apply the schema with Wrangler migrations before deployment; Worker startup initializes the owner, starter menu, and settings. R2 is optional. Production Firebase service-account credentials and Worker secrets must be set by an account owner.
 
-References: [Express on Workers](https://developers.cloudflare.com/workers/tutorials/deploy-an-express-app/), [Hyperdrive](https://developers.cloudflare.com/hyperdrive/), and [R2](https://developers.cloudflare.com/r2/).
+References: [Express on Workers](https://developers.cloudflare.com/workers/tutorials/deploy-an-express-app/), [D1](https://developers.cloudflare.com/d1/), and [R2](https://developers.cloudflare.com/r2/).

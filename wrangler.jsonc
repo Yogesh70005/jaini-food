@@ -12,16 +12,12 @@
     "binding": "ASSETS",
     "run_worker_first": true
   },
-  "hyperdrive": [
+  "d1_databases": [
     {
-      "binding": "HYPERDRIVE",
-      "id": "00000000000000000000000000000000"
-    }
-  ],
-  "r2_buckets": [
-    {
-      "binding": "UPLOADS",
-      "bucket_name": "jaini-food-uploads"
+      "binding": "DB",
+      "database_name": "jaini-food",
+      "database_id": "00000000000000000000000000000000",
+      "migrations_dir": "migrations"
     }
   ],
   "observability": {

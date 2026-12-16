@@ -11,7 +11,7 @@ class DatabaseSessionStore extends session.Store {
   get(sid, callback) {
     this.db.prepare("SELECT sess FROM sessions WHERE sid = ? AND expires > ?")
       .get(sid, Date.now())
-      .then(row => callback(null, row ? row.sess : null))
+      .then(row => callback(null, row ? (typeof row.sess === "string" ? JSON.parse(row.sess) : row.sess) : null))
       .catch(callback);
   }
 

@@ -1,4 +1,3 @@
-import { env } from "cloudflare:workers";
 import { httpServerHandler } from "cloudflare:node";
 import server from "./server.js";
 
@@ -32,50 +31,58 @@ const workerEnvironmentKeys = [
   "ANDROID_ASSET_LINKS_SHA256_FINGERPRINT"
 ];
 
-for (const key of workerEnvironmentKeys) {
-  if (typeof env[key] === "string") process.env[key] = env[key];
-}
-
-if (!env.APP_ORIGIN || !env.SESSION_SECRET || !env.OWNER_EMAIL || !env.OWNER_PASSWORD) {
-  throw new Error("APP_ORIGIN, SESSION_SECRET, OWNER_EMAIL and OWNER_PASSWORD must be configured as Worker secrets or variables.");
-}
-
-const hyperdrive = env.MYSQL_URL ? null : env.HYPERDRIVE;
-if (!hyperdrive && !env.MYSQL_URL) {
-  throw new Error("Bind a Hyperdrive MySQL database or set MYSQL_URL for local development.");
-}
-
-const app = await server.createApp({
-  production: env.NODE_ENV === "production",
-  dialect: "mysql",
-  mysql: hyperdrive
-    ? {
-      host: hyperdrive.host,
-      port: hyperdrive.port,
-      database: hyperdrive.database,
-      user: hyperdrive.user,
-      password: hyperdrive.password,
-      disableEval: true
-    }
-    : { url: env.MYSQL_URL },
-  skipDatabaseSetup: true,
-  assets: env.ASSETS,
-  uploadBucket: env.UPLOADS,
-  origin: env.APP_ORIGIN,
-  sessionSecret: env.SESSION_SECRET,
-  ownerEmail: env.OWNER_EMAIL,
-  ownerPassword: env.OWNER_PASSWORD,
-  firebaseAppName: "jaini-food-worker",
-  firebaseWebConfig: {
-    apiKey: env.FIREBASE_API_KEY,
-    authDomain: env.FIREBASE_AUTH_DOMAIN,
-    projectId: env.FIREBASE_PROJECT_ID,
-    storageBucket: env.FIREBASE_STORAGE_BUCKET,
-    messagingSenderId: env.FIREBASE_MESSAGING_SENDER_ID,
-    appId: env.FIREBASE_APP_ID
+async function initializeHandler(env) {
+  for (const key of workerEnvironmentKeys) {
+    if (typeof env[key] === "string") process.env[key] = env[key];
   }
-});
 
-app.listen(3000);
+  if (!env.APP_ORIGIN || !env.SESSION_SECRET || !env.OWNER_EMAIL || !env.OWNER_PASSWORD) {
+    throw new Error("APP_ORIGIN, SESSION_SECRET, OWNER_EMAIL and OWNER_PASSWORD must be configured as Worker secrets or variables.");
+  }
+  if (!env.DB) {
+    throw new Error("Bind a Cloudflare D1 database using the DB binding.");
+  }
 
-export default httpServerHandler({ port: 3000 });
+  const app = await server.createApp({
+    production: env.NODE_ENV === "production",
+    dialect: "d1",
+    d1: env.DB,
+    skipDatabaseSetup: true,
+    assets: env.ASSETS,
+    uploadBucket: env.UPLOADS,
+    disableLocalUploads: true,
+    origin: env.APP_ORIGIN,
+    sessionSecret: env.SESSION_SECRET,
+    ownerEmail: env.OWNER_EMAIL,
+    ownerPassword: env.OWNER_PASSWORD,
+    firebaseAppName: "jaini-food-worker",
+    firebaseWebConfig: {
+      apiKey: env.FIREBASE_API_KEY,
+      authDomain: env.FIREBASE_AUTH_DOMAIN,
+      projectId: env.FIREBASE_PROJECT_ID,
+      storageBucket: env.FIREBASE_STORAGE_BUCKET,
+      messagingSenderId: env.FIREBASE_MESSAGING_SENDER_ID,
+      appId: env.FIREBASE_APP_ID
+    }
+  });
+  app.listen(3000);
+  return httpServerHandler({ port: 3000 });
+}
+
+let handlerPromise;
+
+export default {
+  async fetch(request, env, ctx) {
+    if (!handlerPromise) handlerPromise = initializeHandler(env);
+    const pending = handlerPromise;
+    try {
+      const handler = await pending;
+      if (typeof handler === "function") return handler(request, env, ctx);
+      if (typeof handler.fetch === "function") return handler.fetch(request, env, ctx);
+      throw new Error("Cloudflare Node HTTP handler did not provide a fetch handler.");
+    } catch (error) {
+      if (handlerPromise === pending) handlerPromise = null;
+      throw error;
+    }
+  }
+};
