@@ -16,7 +16,7 @@
     {
       "binding": "DB",
       "database_name": "jaini-food",
-      "database_id": "00000000000000000000000000000000",
+      "database_id": "508115f2-bd1c-4e1d-a882-3ba80d585b3b",
       "migrations_dir": "migrations"
     }
   ],
