@@ -2,11 +2,15 @@
   "name": "jaini-food",
   "version": "2.0.0",
   "private": true,
-  "description": "Mobile-first Jaini Food cafe with a secure Express and PostgreSQL backend",
+  "description": "Mobile-first Jaini Food cafe with a secure Express and MySQL or PostgreSQL backend",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "dev:worker": "wrangler dev",
+    "check:worker": "wrangler deploy --dry-run",
+    "deploy:worker": "wrangler deploy",
+    "db:init:worker": "node worker-db-init.js",
     "test": "node --test tests/*.test.js",
     "audit": "npm audit --omit=dev",
     "migrate": "node migrate-sqlite-to-postgres.js",
@@ -27,11 +31,13 @@
     "firebase-admin": "^14.6.0",
     "helmet": "^8.1.0",
     "multer": "^2.0.2",
+    "mysql2": "^3.27.0",
     "nodemailer": "^10.6.6",
     "pg": "^8.23.1",
     "zod": "^4.1.12"
   },
   "devDependencies": {
-    "supertest": "^7.1.4"
+    "supertest": "^7.1.4",
+    "wrangler": "^4.174.0"
   }
 }

@@ -1,4 +1,8 @@
 .env
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.wrangler/
 data/
 uploads/
 node_modules/

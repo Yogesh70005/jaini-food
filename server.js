@@ -7,7 +7,7 @@ const fs = require("fs");
 const path = require("path");
 const express = require("express");
 const session = require("express-session");
-const PostgresSessionStore = require("./session-store");
+const DatabaseSessionStore = require("./session-store");
 const helmet = require("helmet");
 const { rateLimit } = require("express-rate-limit");
 const cors = require("cors");
@@ -19,8 +19,9 @@ const { initializeDatabase } = require("./db");
 const { cert: firebaseAdminCert, initializeApp: initializeFirebaseAdminApp } = require("firebase-admin/app");
 const { getAuth: getFirebaseAdminAuth } = require("firebase-admin/auth");
 
-const PUBLIC_DIR = path.join(__dirname, "public");
-const UPLOAD_DIR = path.join(__dirname, "uploads");
+const PROJECT_DIR = typeof __dirname === "string" ? __dirname : ".";
+const PUBLIC_DIR = path.join(PROJECT_DIR, "public");
+const UPLOAD_DIR = path.join(PROJECT_DIR, "uploads");
 
 async function createApp(options = {}) {
   const production = options.production ?? process.env.NODE_ENV === "production";
@@ -31,15 +32,32 @@ async function createApp(options = {}) {
   if (!sessionSecret) throw new Error("SESSION_SECRET is required in production.");
   if (!ownerEmail || !ownerPassword) throw new Error("OWNER_EMAIL and OWNER_PASSWORD are required.");
 
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  if (!options.uploadBucket) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  const databaseDialect = String(options.databaseDialect || options.dialect || process.env.DB_DIALECT || "postgres").toLowerCase();
+  const databaseConnectionOptions = databaseDialect === "mysql"
+    ? {
+      ...(options.mysql || {}),
+      url: options.url || options.mysql?.url || process.env.MYSQL_URL,
+      host: options.host || options.mysql?.host || process.env.MYSQLHOST || process.env.MYSQL_HOST,
+      port: options.port || options.mysql?.port || process.env.MYSQLPORT || process.env.MYSQL_PORT,
+      database: options.database || options.mysql?.database || process.env.MYSQLDATABASE || process.env.MYSQL_DATABASE,
+      user: options.user || options.mysql?.user || process.env.MYSQLUSER || process.env.MYSQL_USER,
+      password: options.password ?? options.mysql?.password ?? process.env.MYSQLPASSWORD ?? process.env.MYSQL_PASSWORD,
+      ssl: options.ssl ?? options.mysql?.ssl
+    }
+    : {
+      ...(options.postgres || {}),
+      host: options.host || options.postgres?.host || process.env.PGHOST || "localhost",
+      port: options.port || options.postgres?.port || process.env.PGPORT || 5432,
+      database: options.database || options.postgres?.database || process.env.PGDATABASE || "jaini_food",
+      user: options.user || options.postgres?.user || process.env.PGUSER || "postgres",
+      password: options.password || options.postgres?.password || process.env.PGPASSWORD,
+      ssl: options.ssl ?? options.postgres?.ssl ?? String(process.env.PGSSL || "false").toLowerCase() === "true"
+    };
   const db = await initializeDatabase({
-    ...(options.postgres || {}),
-    host: options.host || process.env.PGHOST || "localhost",
-    port: Number(options.port || process.env.PGPORT || 5432),
-    database: options.database || process.env.PGDATABASE || "jaini_food",
-    user: options.user || process.env.PGUSER || "postgres",
-    password: options.password || process.env.PGPASSWORD,
-    ssl: options.ssl ?? String(process.env.PGSSL || "false").toLowerCase() === "true",
+    ...databaseConnectionOptions,
+    dialect: databaseDialect,
+    skipSchemaInitialization: options.skipDatabaseSetup,
     ownerEmail,
     ownerPassword
   });
@@ -66,21 +84,29 @@ async function createApp(options = {}) {
   const firebasePrivateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n");
   const firebaseAdminConfigured = Boolean(firebaseWebConfig.projectId && firebaseClientEmail && firebasePrivateKey);
   let firebaseAuthVerifier = options.firebaseAuthVerifier || null;
-  if (!firebaseAuthVerifier && firebaseAdminConfigured) {
-    const firebaseApp = initializeFirebaseAdminApp({
-      credential:firebaseAdminCert({
+  const canVerifyFirebaseTokens = firebaseAdminConfigured || (!production && firebaseWebConfigured);
+  if (!firebaseAuthVerifier && canVerifyFirebaseTokens) {
+    const firebaseOptions = { projectId:firebaseWebConfig.projectId };
+    if (firebaseAdminConfigured) {
+      firebaseOptions.credential = firebaseAdminCert({
         projectId:firebaseWebConfig.projectId,
         clientEmail:firebaseClientEmail,
         privateKey:firebasePrivateKey
-      }),
-      projectId:firebaseWebConfig.projectId
-    }, `jaini-food-${crypto.randomBytes(8).toString("hex")}`);
+      });
+    }
+    const firebaseAppName = options.firebaseAppName || `jaini-food-${crypto.randomBytes(8).toString("hex")}`;
+    const firebaseApp = initializeFirebaseAdminApp(firebaseOptions, firebaseAppName);
     firebaseAuthVerifier = getFirebaseAdminAuth(firebaseApp);
   }
-  const firebaseAuthEnabled = firebaseWebConfigured && Boolean(firebaseAuthVerifier);
+  const firebaseRevocationCheckEnabled = firebaseAdminConfigured || Boolean(options.firebaseAuthVerifier);
+  const firebaseAuthEnabled = firebaseWebConfigured && Boolean(firebaseAuthVerifier)
+    && (!production || firebaseRevocationCheckEnabled);
   if (firebaseWebConfigured !== Boolean(firebaseAuthVerifier)
     || ((firebaseClientEmail || firebasePrivateKey) && !firebaseAdminConfigured)) {
     console.error("Firebase Google sign-in is disabled because its configuration is incomplete.");
+  }
+  if (firebaseAuthEnabled && !firebaseRevocationCheckEnabled) {
+    console.warn("Firebase token revocation checks are disabled outside production; configure the Admin service account for production.");
   }
   const mailUser = process.env.GMAIL_USER || process.env.SMTP_USER;
   const mailPassword = process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
@@ -135,7 +161,7 @@ async function createApp(options = {}) {
   app.use(express.json({ limit: "10kb" }));
   app.use(express.urlencoded({ extended: false, limit: "10kb" }));
 
-  const store = new PostgresSessionStore(db);
+  const store = new DatabaseSessionStore(db);
   app.use(session({
     name: "jaini-food.sid",
     secret: sessionSecret,
@@ -259,7 +285,8 @@ async function createApp(options = {}) {
     const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
     const codeHash = otpCodeHash(code);
     const created = await db.transaction(async tx => {
-      await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get(email);
+      if (tx.dialect === "mysql") await tx.lockOtpEmail(email);
+      else await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get(email);
       const latest = await tx.prepare(`
         SELECT last_sent_at
         FROM email_otp_challenges
@@ -465,6 +492,16 @@ async function createApp(options = {}) {
     return null;
   }
 
+  app.get("/api/auth/oauth/config", (req, res) => {
+    const google = oauthConfig("google");
+    const github = oauthConfig("github");
+    res.set("Cache-Control", "no-store");
+    res.json({
+      google: Boolean(google?.clientId && google.clientSecret),
+      github: Boolean(github?.clientId && github.clientSecret)
+    });
+  });
+
   let googleKeys = null;
   let googleKeysExpiresAt = 0;
 
@@ -611,7 +648,7 @@ async function createApp(options = {}) {
 
     let decoded;
     try {
-      decoded = await firebaseAuthVerifier.verifyIdToken(parsed.data.idToken, true);
+      decoded = await firebaseAuthVerifier.verifyIdToken(parsed.data.idToken, firebaseRevocationCheckEnabled);
     } catch (error) {
       console.error("Firebase Google token verification failed.", error?.code || "token rejected");
       return res.status(401).json({ error:"Google sign-in could not be verified. Please try again." });
@@ -1189,11 +1226,18 @@ async function createApp(options = {}) {
         return res.status(400).json({ error: "The uploaded file signature is not a supported image." });
       }
       const filename = `${crypto.randomUUID()}.${type.ext}`;
-      fs.writeFileSync(path.join(UPLOAD_DIR, filename), req.file.buffer, { flag: "wx" });
+      if (options.uploadBucket) {
+        await options.uploadBucket.put(filename, req.file.buffer, {
+          httpMetadata: { contentType: type.mime }
+        });
+      } else {
+        fs.writeFileSync(path.join(UPLOAD_DIR, filename), req.file.buffer, { flag: "wx" });
+      }
       const result = await db.prepare("UPDATE dishes SET image_url=?, updated_at=CURRENT_TIMESTAMP WHERE id=?")
         .run(`/uploads/${filename}`, id);
       if (!result.changes) {
-        fs.unlinkSync(path.join(UPLOAD_DIR, filename));
+        if (options.uploadBucket) await options.uploadBucket.delete(filename);
+        else fs.unlinkSync(path.join(UPLOAD_DIR, filename));
         return res.status(404).json({ error: "Dish not found." });
       }
       res.json({ imageUrl: `/uploads/${filename}` });
@@ -1339,28 +1383,70 @@ async function createApp(options = {}) {
     }]);
   });
 
-  app.get("/privacy", (req, res) => {
+  app.get("/privacy", (req, res, next) => {
+    if (options.assets) return next();
     res.sendFile(path.join(PUBLIC_DIR, "privacy.html"));
   });
 
-  app.use("/uploads", express.static(UPLOAD_DIR, {
-    dotfiles: "deny",
-    index: false,
-    maxAge: "1d"
-  }));
-  app.use("/images", express.static(path.join(PUBLIC_DIR, "images"), {
-    dotfiles: "deny",
-    index: false
-  }));
-  app.use(express.static(PUBLIC_DIR, {
-    dotfiles: "deny",
-    index: "index.html",
-    extensions: ["html"],
-    maxAge: production ? "1h" : 0
-  }));
+  if (options.uploadBucket) {
+    app.get("/uploads/:filename", async (req, res, next) => {
+      try {
+        if (!/^[a-f0-9-]+\.(?:jpg|jpeg|png|webp)$/i.test(req.params.filename)) {
+          return res.status(404).end();
+        }
+        const object = await options.uploadBucket.get(req.params.filename);
+        if (!object) return res.status(404).end();
+        res.set("Content-Type", object.httpMetadata?.contentType || "application/octet-stream");
+        res.set("Cache-Control", "public, max-age=86400");
+        if (object.httpEtag) res.set("ETag", object.httpEtag);
+        res.send(Buffer.from(await object.arrayBuffer()));
+      } catch (error) {
+        next(error);
+      }
+    });
+  } else {
+    app.use("/uploads", express.static(UPLOAD_DIR, {
+      dotfiles: "deny",
+      index: false,
+      maxAge: "1d"
+    }));
+  }
+
+  if (options.assets) {
+    app.use(async (req, res, next) => {
+      if (req.method !== "GET" && req.method !== "HEAD") return next();
+      if (req.path.startsWith("/api/") || req.path === "/api") return next();
+      try {
+        const url = new URL(req.originalUrl, appBaseOrigin);
+        if (url.pathname !== "/" && !path.posix.extname(url.pathname)) {
+          url.pathname = `${url.pathname.replace(/\/+$/, "")}.html`;
+        }
+        const response = await options.assets.fetch(new Request(url, { method: req.method }));
+        if (response.status === 404) return next();
+        res.status(response.status);
+        response.headers.forEach((value, name) => res.setHeader(name, value));
+        if (req.method === "HEAD") return res.end();
+        res.send(Buffer.from(await response.arrayBuffer()));
+      } catch (error) {
+        next(error);
+      }
+    });
+  } else {
+    app.use("/images", express.static(path.join(PUBLIC_DIR, "images"), {
+      dotfiles: "deny",
+      index: false
+    }));
+    app.use(express.static(PUBLIC_DIR, {
+      dotfiles: "deny",
+      index: "index.html",
+      extensions: ["html"],
+      maxAge: production ? "1h" : 0
+    }));
+  }
 
   app.use((req, res, next) => {
     if (req.method === "GET" && !req.path.startsWith("/api")) {
+      if (options.assets) return res.status(404).json({ error: "Not found." });
       return res.sendFile(path.join(PUBLIC_DIR, "index.html"));
     }
     next();

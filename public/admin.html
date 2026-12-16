@@ -19,8 +19,9 @@
       <button class="text-link forgot-link" type="button" data-admin-forgot>Forgot password?</button>
       <div class="oauth-buttons">
         <button class="button button-ghost button-full" type="button" data-firebase-google-login data-intent="owner" data-error-target="ownerLoginError" hidden>Continue with Google</button>
-        <a class="button button-ghost button-full" data-google-oauth-fallback href="/api/auth/oauth/google/start?role=owner">Continue with Google</a>
-        <a class="button button-ghost button-full" href="/api/auth/oauth/github/start?role=owner">Continue with GitHub</a>
+        <a class="button button-ghost button-full" data-google-oauth-fallback data-oauth-provider="google" href="/api/auth/oauth/google/start?role=owner" hidden>Continue with Google</a>
+        <a class="button button-ghost button-full" data-oauth-provider="github" href="/api/auth/oauth/github/start?role=owner" hidden>Continue with GitHub</a>
+        <p class="form-error" data-auth-provider-status role="status" hidden></p>
       </div>
     </form>
     <form id="ownerLoginOtpForm" hidden>

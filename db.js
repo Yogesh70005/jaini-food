@@ -2,6 +2,7 @@
 
 const bcrypt = require("bcryptjs");
 const { Pool, types } = require("pg");
+const { initializeMySqlDatabase, MySqlDatabase, mysqlConfig, toMySqlSql } = require("./mysql-db");
 
 types.setTypeParser(20, value => Number(value));
 
@@ -109,6 +110,15 @@ function postgresConfig(options = {}) {
 }
 
 async function initializeDatabase(options = {}) {
+  const dialect = String(options.dialect || process.env.DB_DIALECT || "postgres").toLowerCase();
+  if (dialect === "mysql") {
+    return initializeMySqlDatabase(options, { initialDishes, initialSettings });
+  }
+  if (dialect !== "postgres") throw new Error(`Unsupported database type: ${dialect}`);
+  return initializePostgresDatabase(options);
+}
+
+async function initializePostgresDatabase(options = {}) {
   const config = postgresConfig(options);
   const pool = new Pool(config);
   const db = new PostgresDatabase(pool);
@@ -292,4 +302,11 @@ async function initializeDatabase(options = {}) {
   }
 }
 
-module.exports = { initializeDatabase, PostgresDatabase, postgresConfig };
+module.exports = {
+  initializeDatabase,
+  PostgresDatabase,
+  postgresConfig,
+  MySqlDatabase,
+  mysqlConfig,
+  toMySqlSql
+};

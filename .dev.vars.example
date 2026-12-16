@@ -1,0 +1,15 @@
+APP_ORIGIN=http://localhost:8787
+NODE_ENV=development
+SESSION_SECRET=replace-with-a-long-random-secret
+OWNER_EMAIL=owner@example.com
+OWNER_PASSWORD=replace-with-a-long-random-owner-password
+MYSQL_URL=mysql://jaini_food_app:replace-with-your-local-mysql-password@127.0.0.1:3306/jaini_food
+FIREBASE_API_KEY=
+FIREBASE_AUTH_DOMAIN=
+FIREBASE_PROJECT_ID=
+FIREBASE_STORAGE_BUCKET=
+FIREBASE_MESSAGING_SENDER_ID=
+FIREBASE_APP_ID=
+FIREBASE_CLIENT_EMAIL=
+FIREBASE_PRIVATE_KEY=
+EMAIL_OTP_REQUIRED=false

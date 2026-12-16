@@ -8,6 +8,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: DB_DIALECT
+        value: postgres
       - key: APP_ORIGIN
         value: https://jaini-food.onrender.com
       - key: SESSION_SECRET

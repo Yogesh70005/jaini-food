@@ -2,7 +2,7 @@
 
 const session = require("express-session");
 
-class PostgresSessionStore extends session.Store {
+class DatabaseSessionStore extends session.Store {
   constructor(db) {
     super();
     this.db = db;
@@ -59,4 +59,4 @@ class PostgresSessionStore extends session.Store {
   }
 }
 
-module.exports = PostgresSessionStore;
+module.exports = DatabaseSessionStore;
