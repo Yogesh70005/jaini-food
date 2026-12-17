@@ -32,6 +32,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   function setForgotMode(forgot) {
+    qs("#loginError").textContent = "";
+    qs("#forgotPasswordError").textContent = "";
     qs("#accountAuthTabs").hidden = forgot;
     qs("#loginForm").hidden = forgot;
     qs("#forgotPasswordForm").hidden = !forgot;

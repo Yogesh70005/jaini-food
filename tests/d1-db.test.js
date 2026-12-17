@@ -335,6 +335,7 @@ test("Firebase web configuration remains enabled when deployment variables are a
     const config = await request(app).get("/api/auth/firebase/config").expect(200);
     assert.equal(config.body.enabled, true);
     assert.equal(config.body.config.projectId, "jaini-food-234f7");
+    assert.match(config.headers["content-security-policy"], /script-src[^;]*https:\/\/apis\.google\.com/);
   } finally {
     for (const [key, value] of previousValues) {
       if (value === undefined) delete process.env[key];
