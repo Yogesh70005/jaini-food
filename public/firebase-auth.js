@@ -1,14 +1,13 @@
 "use strict";
 
-document.addEventListener("DOMContentLoaded", async () => {
+window.JainiFirebaseAuthReady = new Promise(resolve => document.addEventListener("DOMContentLoaded", async () => {
   const buttons = [...document.querySelectorAll("[data-firebase-google-login]")];
-  if (!buttons.length) return;
-
   const fallbackLinks = [...document.querySelectorAll("[data-google-oauth-fallback]")];
   const githubLinks = [...document.querySelectorAll('[data-oauth-provider="github"]')];
   const providerStatus = [...document.querySelectorAll("[data-auth-provider-status]")];
   const configError = new Error("Firebase Google sign-in is unavailable.");
   let firebaseAuth;
+  const unavailable = { enabled:false };
 
   function showProviderStatus(message) {
     providerStatus.forEach(element => {
@@ -22,11 +21,26 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (target) target.textContent = message;
   }
 
-  async function completeSignIn(user, intent) {
+  function firebaseError(error) {
+    const messages = {
+      "auth/email-already-in-use":"An account with this email already exists. Sign in instead.",
+      "auth/invalid-email":"Enter a valid email address.",
+      "auth/invalid-credential":"Email or password is incorrect.",
+      "auth/user-not-found":"No account was found. Create an account first.",
+      "auth/wrong-password":"Email or password is incorrect.",
+      "auth/weak-password":"Choose a password with at least 8 characters.",
+      "auth/too-many-requests":"Too many attempts. Please wait and try again.",
+      "auth/operation-not-allowed":"Email and password sign-in is not enabled for this app.",
+      "auth/network-request-failed":"Network error. Check your connection and try again."
+    };
+    return messages[error.code] || error.message || "Firebase authentication failed. Please try again.";
+  }
+
+  async function exchangeSession(user, intent, name) {
     const idToken = await user.getIdToken(true);
-    const result = await window.BrewAndBite.api("/api/auth/firebase/google", {
+    const result = await window.BrewAndBite.api("/api/auth/firebase/session", {
       method:"POST",
-      body:JSON.stringify({ idToken, intent })
+      body:JSON.stringify({ idToken, intent, name:name || user.displayName || undefined })
     });
 
     if (intent === "customer" && result.user.role !== "customer") {
@@ -35,6 +49,11 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     window.BrewAndBite.state.user = result.user;
     window.BrewAndBite.state.csrf = result.csrfToken;
+    return result;
+  }
+
+  async function completeSignIn(user, intent) {
+    await exchangeSession(user, intent);
     location.replace(intent === "owner" ? "/admin" : "/account");
   }
 
@@ -49,8 +68,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     githubLinks.forEach(link => { link.hidden = !oauthProviders.github; });
     if (!data.enabled) {
       if (!oauthProviders.google && !oauthProviders.github) {
-        showProviderStatus("Google sign-in is not configured yet. Use email and password for now.");
+        showProviderStatus("Secure email verification is not configured yet. Please try again later.");
       }
+      resolve(unavailable);
       return;
     }
     if (!window.firebase?.initializeApp || !window.firebase?.auth) throw configError;
@@ -60,6 +80,44 @@ document.addEventListener("DOMContentLoaded", async () => {
     firebaseAuth.useDeviceLanguage();
     await firebaseAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
     window.JainiFirebaseSignOut = () => firebaseAuth.signOut();
+
+    window.JainiFirebaseEmailAuth = {
+      async signIn(email, password) {
+        let credential;
+        try {
+          credential = await firebaseAuth.signInWithEmailAndPassword(email, password);
+          if (!credential.user.emailVerified) {
+            await credential.user.sendEmailVerification();
+            await firebaseAuth.signOut();
+            throw new Error("Verify your email using the link we just sent, then sign in again.");
+          }
+          return await exchangeSession(credential.user, "customer");
+        } catch (error) {
+          if (firebaseAuth.currentUser) await firebaseAuth.signOut();
+          throw new Error(firebaseError(error));
+        }
+      },
+      async createAccount(name, email, password) {
+        let credential;
+        try {
+          credential = await firebaseAuth.createUserWithEmailAndPassword(email, password);
+          await credential.user.updateProfile({ displayName:name });
+          await credential.user.sendEmailVerification();
+          return { requiresEmailVerification:true, email:credential.user.email };
+        } catch (error) {
+          throw new Error(firebaseError(error));
+        } finally {
+          if (firebaseAuth.currentUser) await firebaseAuth.signOut();
+        }
+      },
+      async sendPasswordReset(email) {
+        try {
+          await firebaseAuth.sendPasswordResetEmail(email);
+        } catch (error) {
+          if (error.code !== "auth/user-not-found") throw new Error(firebaseError(error));
+        }
+      }
+    };
 
     buttons.forEach(button => {
       button.hidden = false;
@@ -91,10 +149,12 @@ document.addEventListener("DOMContentLoaded", async () => {
       });
     });
     fallbackLinks.forEach(link => { link.hidden = true; });
+    resolve({ enabled:true });
   } catch (error) {
     console.error("Firebase Google sign-in initialization failed.", error.message);
     if (!fallbackLinks.some(link => !link.hidden)) {
-      showProviderStatus("Google sign-in could not be initialized. Use email and password for now.");
+      showProviderStatus("Secure sign-in could not be initialized. Please try again later.");
     }
+    resolve(unavailable);
   }
-});
+}));

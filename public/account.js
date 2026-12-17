@@ -28,6 +28,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     qs("#registerForm").hidden = mode !== "register";
     qs("#forgotPasswordForm").hidden = true;
     qs("#loginOtpForm").hidden = true;
+    qs("#registerStatus").hidden = true;
   }
 
   function setForgotMode(forgot) {
@@ -85,6 +86,15 @@ document.addEventListener("DOMContentLoaded", async () => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     try {
+      await window.JainiFirebaseAuthReady;
+      if (window.JainiFirebaseEmailAuth) {
+        const result = await window.JainiFirebaseEmailAuth.signIn(data.get("email"), data.get("password"));
+        state.user = result.user;
+        state.csrf = result.csrfToken;
+        await render();
+        showToast(`Welcome back, ${result.user.name}`);
+        return;
+      }
       const result = await api("/api/auth/login", {
         method:"POST",
         body:JSON.stringify({ email:data.get("email"), password:data.get("password"), intent:"customer" })
@@ -106,6 +116,19 @@ document.addEventListener("DOMContentLoaded", async () => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     try {
+      await window.JainiFirebaseAuthReady;
+      if (window.JainiFirebaseEmailAuth) {
+        const result = await window.JainiFirebaseEmailAuth.createAccount(
+          data.get("name"),
+          data.get("email"),
+          data.get("password")
+        );
+        qs("#registerError").textContent = "";
+        qs("#registerStatus").textContent = `Account created. Check ${result.email} for the verification link, then sign in.`;
+        qs("#registerStatus").hidden = false;
+        event.currentTarget.reset();
+        return;
+      }
       const result = await api("/api/auth/register", { method:"POST", body:JSON.stringify({ name:data.get("name"), email:data.get("email"), password:data.get("password") }) });
       if (result.requiresOtp) {
         state.csrf = result.csrfToken;
@@ -159,6 +182,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     try {
+      await window.JainiFirebaseAuthReady;
+      if (window.JainiFirebaseEmailAuth) {
+        await window.JainiFirebaseEmailAuth.sendPasswordReset(data.get("email"));
+        showToast("If that account exists, password reset instructions were sent.");
+        setForgotMode(false);
+        return;
+      }
       await api("/api/auth/forgot-password", {
         method:"POST",
         body:JSON.stringify({ email:data.get("email") })

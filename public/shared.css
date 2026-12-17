@@ -214,6 +214,7 @@ img{display:block;max-width:100%}
 .password-control input{padding-right:70px!important}
 .password-toggle{position:absolute;top:50%;right:12px;transform:translateY(-50%);color:var(--muted);font-size:.65rem;font-weight:900}
 .form-error{min-height:18px;margin:6px 0;color:#b42318;font-size:.72rem}
+.form-status{margin:6px 0;color:var(--forest);font-size:.78rem}
 .fine-print{display:block;margin-top:12px;color:var(--muted)}
 .account-tabs{display:grid;grid-template-columns:1fr 1fr;margin-bottom:20px;border-bottom:1px solid var(--line)}
 .account-tabs button{padding:11px;border:0;border-bottom:2px solid transparent;background:transparent;font-weight:900}

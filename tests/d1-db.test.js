@@ -215,3 +215,131 @@ test("D1 OTP registration and order retries work through the app", async () => {
     sqlite.close();
   }
 });
+
+test("Firebase email/password sessions let verified customers sign up without SMTP", async () => {
+  const { sqlite, binding } = createMigratedDatabase();
+  const verifiedToken = "verified-firebase-customer-token".padEnd(120, "x");
+  const unverifiedToken = "unverified-firebase-customer-token".padEnd(120, "x");
+  const ownerToken = "verified-firebase-owner-token".padEnd(120, "x");
+  const tokens = new Map([
+    [verifiedToken, {
+      uid:"firebase-customer-1",
+      email:"customer@example.test",
+      email_verified:true,
+      name:"Firebase Customer",
+      firebase:{ sign_in_provider:"password" }
+    }],
+    [unverifiedToken, {
+      uid:"firebase-customer-2",
+      email:"unverified@example.test",
+      email_verified:false,
+      name:"Unverified Customer",
+      firebase:{ sign_in_provider:"password" }
+    }],
+    [ownerToken, {
+      uid:"firebase-owner-1",
+      email:"owner@example.test",
+      email_verified:true,
+      name:"Firebase Owner",
+      firebase:{ sign_in_provider:"password" }
+    }]
+  ]);
+  try {
+    const app = await createApp({
+      dialect:"d1",
+      d1:binding,
+      skipDatabaseSetup:true,
+      ownerEmail:"owner@example.test",
+      ownerPassword:"OwnerPassword123!",
+      sessionSecret:"d1-firebase-customer-session-secret",
+      production:false,
+      disableLocalUploads:true,
+      firebaseWebConfig:{
+        apiKey:"test-public-api-key",
+        authDomain:"jaini-food-test.firebaseapp.com",
+        projectId:"jaini-food-test",
+        appId:"1:123456789:web:abcdef"
+      },
+      firebaseAuthVerifier:{
+        async verifyIdToken(token, checkRevoked) {
+          assert.equal(checkRevoked, true);
+          const identity = tokens.get(token);
+          if (!identity) throw new Error("Invalid test token.");
+          return identity;
+        }
+      }
+    });
+
+    const customer = request.agent(app);
+    const config = await customer.get("/api/auth/firebase/config").expect(200);
+    assert.equal(config.body.enabled, true);
+
+    let csrf = await customer.get("/api/csrf-token").expect(200);
+    const created = await customer.post("/api/auth/firebase/session")
+      .set("X-CSRF-Token", csrf.body.token)
+      .send({ idToken:verifiedToken, intent:"customer" })
+      .expect(200);
+    assert.equal(created.body.user.email, "customer@example.test");
+    assert.equal(created.body.user.role, "customer");
+    assert.equal((await customer.get("/api/auth/me").expect(200)).body.user.email, "customer@example.test");
+    assert.equal((await app.locals.db.prepare("SELECT COUNT(*) AS count FROM users WHERE email = ?").get("customer@example.test")).count, 1);
+    assert.equal((await app.locals.db.prepare("SELECT provider FROM provider_accounts").get()).provider, "firebase-password");
+
+    const unverified = request.agent(app);
+    csrf = await unverified.get("/api/csrf-token").expect(200);
+    await unverified.post("/api/auth/firebase/session")
+      .set("X-CSRF-Token", csrf.body.token)
+      .send({ idToken:unverifiedToken, intent:"customer" })
+      .expect(401);
+    assert.equal((await unverified.get("/api/auth/me").expect(200)).body.user, null);
+    assert.equal((await app.locals.db.prepare("SELECT COUNT(*) AS count FROM users WHERE email = ?").get("unverified@example.test")).count, 0);
+
+    const ownerAttempt = request.agent(app);
+    csrf = await ownerAttempt.get("/api/csrf-token").expect(200);
+    await ownerAttempt.post("/api/auth/firebase/session")
+      .set("X-CSRF-Token", csrf.body.token)
+      .send({ idToken:ownerToken, intent:"customer" })
+      .expect(403);
+    assert.equal((await ownerAttempt.get("/api/auth/me").expect(200)).body.user, null);
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("Firebase web configuration remains enabled when deployment variables are absent", async () => {
+  const { sqlite, binding } = createMigratedDatabase();
+  const firebaseEnvKeys = [
+    "FIREBASE_API_KEY",
+    "FIREBASE_AUTH_DOMAIN",
+    "FIREBASE_PROJECT_ID",
+    "FIREBASE_STORAGE_BUCKET",
+    "FIREBASE_MESSAGING_SENDER_ID",
+    "FIREBASE_APP_ID"
+  ];
+  const previousValues = new Map(firebaseEnvKeys.map(key => [key, process.env[key]]));
+  firebaseEnvKeys.forEach(key => { delete process.env[key]; });
+
+  try {
+    const app = await createApp({
+      dialect:"d1",
+      d1:binding,
+      skipDatabaseSetup:true,
+      ownerEmail:"owner@example.test",
+      ownerPassword:"OwnerPassword123!",
+      sessionSecret:"d1-firebase-default-config-secret",
+      production:false,
+      disableLocalUploads:true,
+      firebaseAuthVerifier:{ async verifyIdToken() { throw new Error("Not used by this test."); } }
+    });
+
+    const config = await request(app).get("/api/auth/firebase/config").expect(200);
+    assert.equal(config.body.enabled, true);
+    assert.equal(config.body.config.projectId, "jaini-food-234f7");
+  } finally {
+    for (const [key, value] of previousValues) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    sqlite.close();
+  }
+});

@@ -59,8 +59,8 @@ npx wrangler d1 create jaini-food
 npm run db:init:worker:remote
 ```
 
-4. In Firebase Console, add the deployed `workers.dev` hostname (and any custom hostname) to **Authentication → Settings → Authorized domains**. Google sign-in is managed by Firebase Authentication. Create a Firebase Admin service-account key for the same project; production token revocation checks require it.
-5. Configure Worker variables/secrets in the Cloudflare dashboard (or with `npx wrangler secret put`): `APP_ORIGIN`, `SESSION_SECRET`, `OWNER_EMAIL`, `OWNER_PASSWORD`, all six `FIREBASE_*` web config values, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY`. Add SMTP variables if email verification and password reset are needed. Never commit service-account credentials or paste them into chat.
+4. In Firebase Console, enable **Email/Password** and **Google** under **Authentication → Sign-in method**, then add the deployed `workers.dev` hostname (and any custom hostname) to **Authentication → Settings → Authorized domains**.
+5. Configure Worker variables/secrets in the Cloudflare dashboard (or with `npx wrangler secret put`): `APP_ORIGIN`, `SESSION_SECRET`, `OWNER_EMAIL`, and `OWNER_PASSWORD`. The six public Firebase web-app values are in `wrangler.jsonc`. Customer Firebase email verification does not need SMTP. Add Gmail/SMTP variables if owner OTP and owner password-reset emails are needed. Firebase Admin service-account credentials are optional; if used, store them only as Worker secrets and never commit or paste them into chat.
 6. To enable dish-photo uploads, enable R2 and bind an R2 bucket as `UPLOADS`. This is optional for the rest of the app.
 7. Deploy:
 
@@ -68,6 +68,6 @@ npm run db:init:worker:remote
 npm run deploy:worker
 ```
 
-Cloudflare Workers runs the Express server with Node.js compatibility and D1 provides the database. Apply the schema with Wrangler migrations before deployment; Worker startup initializes the owner, starter menu, and settings. R2 is optional. Production Firebase service-account credentials and Worker secrets must be set by an account owner.
+Cloudflare Workers runs the Express server with Node.js compatibility and D1 provides the database. Apply the schema with Wrangler migrations before deployment; Worker startup initializes the owner, starter menu, and settings. R2 is optional. Worker secrets must be set by an account owner.
 
 References: [Express on Workers](https://developers.cloudflare.com/workers/tutorials/deploy-an-express-app/), [D1](https://developers.cloudflare.com/d1/), and [R2](https://developers.cloudflare.com/r2/).

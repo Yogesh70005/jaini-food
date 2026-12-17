@@ -5,7 +5,13 @@
   "compatibility_date": "2026-12-16",
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
-    "NODE_ENV": "production"
+    "NODE_ENV": "production",
+    "FIREBASE_API_KEY": "AIzaSyA1uI1VS96ZYSd3wLPiEhuP75H2M65WWmk",
+    "FIREBASE_AUTH_DOMAIN": "jaini-food-234f7.firebaseapp.com",
+    "FIREBASE_PROJECT_ID": "jaini-food-234f7",
+    "FIREBASE_STORAGE_BUCKET": "jaini-food-234f7.firebasestorage.app",
+    "FIREBASE_MESSAGING_SENDER_ID": "734425742358",
+    "FIREBASE_APP_ID": "1:734425742358:web:a7118945cd45cc1d7fc937"
   },
   "assets": {
     "directory": "./public",

@@ -22,6 +22,14 @@ const { getAuth: getFirebaseAdminAuth } = require("firebase-admin/auth");
 const PROJECT_DIR = typeof __dirname === "string" ? __dirname : ".";
 const PUBLIC_DIR = path.join(PROJECT_DIR, "public");
 const UPLOAD_DIR = path.join(PROJECT_DIR, "uploads");
+const DEFAULT_FIREBASE_WEB_CONFIG = Object.freeze({
+  apiKey:"AIzaSyA1uI1VS96ZYSd3wLPiEhuP75H2M65WWmk",
+  authDomain:"jaini-food-234f7.firebaseapp.com",
+  projectId:"jaini-food-234f7",
+  storageBucket:"jaini-food-234f7.firebasestorage.app",
+  messagingSenderId:"734425742358",
+  appId:"1:734425742358:web:a7118945cd45cc1d7fc937"
+});
 
 async function createApp(options = {}) {
   const production = options.production ?? process.env.NODE_ENV === "production";
@@ -72,7 +80,7 @@ async function createApp(options = {}) {
   const appOrigin = options.origin || process.env.APP_ORIGIN || "http://localhost:3000";
   const appBaseOrigin = appOrigin.split(",")[0].trim();
   const allowedOrigins = new Set(appOrigin.split(",").map(value => value.trim()).filter(Boolean));
-  const firebaseWebConfig = options.firebaseWebConfig || {
+  const environmentFirebaseWebConfig = {
     apiKey:process.env.FIREBASE_API_KEY,
     authDomain:process.env.FIREBASE_AUTH_DOMAIN,
     projectId:process.env.FIREBASE_PROJECT_ID,
@@ -80,32 +88,103 @@ async function createApp(options = {}) {
     messagingSenderId:process.env.FIREBASE_MESSAGING_SENDER_ID,
     appId:process.env.FIREBASE_APP_ID
   };
+  const hasEnvironmentFirebaseWebConfig = Object.values(environmentFirebaseWebConfig)
+    .some(value => typeof value === "string" && value.trim());
+  const firebaseWebConfig = options.firebaseWebConfig
+    || (hasEnvironmentFirebaseWebConfig ? environmentFirebaseWebConfig : DEFAULT_FIREBASE_WEB_CONFIG);
   const firebaseWebConfigured = ["apiKey", "authDomain", "projectId", "appId"]
     .every(key => typeof firebaseWebConfig[key] === "string" && firebaseWebConfig[key].trim());
   const firebaseClientEmail = process.env.FIREBASE_CLIENT_EMAIL;
   const firebasePrivateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n");
   const firebaseAdminConfigured = Boolean(firebaseWebConfig.projectId && firebaseClientEmail && firebasePrivateKey);
   let firebaseAuthVerifier = options.firebaseAuthVerifier || null;
-  const canVerifyFirebaseTokens = firebaseAdminConfigured || (!production && firebaseWebConfigured);
+  const canVerifyFirebaseTokens = firebaseAdminConfigured || firebaseWebConfigured;
   if (!firebaseAuthVerifier && canVerifyFirebaseTokens) {
-    const firebaseOptions = { projectId:firebaseWebConfig.projectId };
     if (firebaseAdminConfigured) {
-      firebaseOptions.credential = firebaseAdminCert({
-        projectId:firebaseWebConfig.projectId,
-        clientEmail:firebaseClientEmail,
-        privateKey:firebasePrivateKey
-      });
+      const firebaseApp = initializeFirebaseAdminApp({
+        credential:firebaseAdminCert({
+          projectId:firebaseWebConfig.projectId,
+          clientEmail:firebaseClientEmail,
+          privateKey:firebasePrivateKey
+        }),
+        projectId:firebaseWebConfig.projectId
+      }, options.firebaseAppName || `jaini-food-${crypto.randomBytes(8).toString("hex")}`);
+      firebaseAuthVerifier = getFirebaseAdminAuth(firebaseApp);
+    } else {
+      firebaseAuthVerifier = {
+        async verifyIdToken(idToken, checkRevoked) {
+          const response = await fetch(
+            `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseWebConfig.apiKey)}`,
+            {
+              method:"POST",
+              headers:{ "Content-Type":"application/json" },
+              body:JSON.stringify({ idToken }),
+              signal:AbortSignal.timeout(10000)
+            }
+          );
+          if (!response.ok) {
+            const error = new Error("Firebase rejected the ID token.");
+            error.code = "auth/invalid-id-token";
+            throw error;
+          }
+
+          const result = await response.json();
+          const account = result.users?.[0];
+          const tokenParts = idToken.split(".");
+          if (!account || tokenParts.length !== 3) {
+            const error = new Error("Firebase returned no matching account.");
+            error.code = "auth/invalid-id-token";
+            throw error;
+          }
+
+          let claims;
+          try {
+            claims = JSON.parse(Buffer.from(tokenParts[1], "base64url").toString("utf8"));
+          } catch {
+            const error = new Error("Firebase returned an invalid ID token.");
+            error.code = "auth/invalid-id-token";
+            throw error;
+          }
+
+          const now = Math.floor(Date.now() / 1000);
+          const provider = claims.firebase?.sign_in_provider;
+          const identityProvider = account.providerUserInfo?.some(identity => identity.providerId === provider);
+          if (claims.aud !== firebaseWebConfig.projectId
+            || claims.iss !== `https://securetoken.google.com/${firebaseWebConfig.projectId}`
+            || claims.sub !== account.localId
+            || claims.email?.toLowerCase() !== account.email?.toLowerCase()
+            || !Number.isFinite(claims.exp)
+            || claims.exp <= now
+            || !Number.isFinite(claims.iat)
+            || claims.iat > now + 60
+            || !Number.isFinite(claims.auth_time)
+            || claims.auth_time > now + 60
+            || account.disabled
+            || account.emailVerified !== true
+            || !["google.com", "password"].includes(provider)
+            || !identityProvider
+            || (checkRevoked && Number(account.validSince) > claims.auth_time)) {
+            const error = new Error("Firebase ID token validation failed.");
+            error.code = "auth/invalid-id-token";
+            throw error;
+          }
+
+          return {
+            ...claims,
+            uid:account.localId,
+            email:account.email,
+            email_verified:account.emailVerified
+          };
+        }
+      };
     }
-    const firebaseAppName = options.firebaseAppName || `jaini-food-${crypto.randomBytes(8).toString("hex")}`;
-    const firebaseApp = initializeFirebaseAdminApp(firebaseOptions, firebaseAppName);
-    firebaseAuthVerifier = getFirebaseAdminAuth(firebaseApp);
   }
-  const firebaseRevocationCheckEnabled = firebaseAdminConfigured || Boolean(options.firebaseAuthVerifier);
+  const firebaseRevocationCheckEnabled = Boolean(firebaseAuthVerifier);
   const firebaseAuthEnabled = firebaseWebConfigured && Boolean(firebaseAuthVerifier)
     && (!production || firebaseRevocationCheckEnabled);
   if (firebaseWebConfigured !== Boolean(firebaseAuthVerifier)
     || ((firebaseClientEmail || firebasePrivateKey) && !firebaseAdminConfigured)) {
-    console.error("Firebase Google sign-in is disabled because its configuration is incomplete.");
+    console.error("Firebase authentication is disabled because its configuration is incomplete.");
   }
   if (firebaseAuthEnabled && !firebaseRevocationCheckEnabled) {
     console.warn("Firebase token revocation checks are disabled outside production; configure the Admin service account for production.");
@@ -676,6 +755,9 @@ async function createApp(options = {}) {
         if (!accountByEmail && intent === "owner") {
           throw new Error("No owner account matches this provider email.");
         }
+        if (accountByEmail && intent === "customer" && accountByEmail.role !== "customer") {
+          throw new Error("Owner accounts must sign in from the admin page.");
+        }
 
         const statements = [];
         if (accountByEmail) {
@@ -717,6 +799,9 @@ async function createApp(options = {}) {
       if (user.email.toLowerCase() !== profile.email) {
         throw new Error("The verified provider email does not match the linked account.");
       }
+      if (intent === "customer" && user.role !== "customer") {
+        throw new Error("Owner accounts must sign in from the admin page.");
+      }
       if (intent === "owner" && user.role !== "owner") {
         throw new Error("This provider account does not have owner access.");
       }
@@ -732,6 +817,9 @@ async function createApp(options = {}) {
       `).get(provider, profile.providerId);
       if (!user) {
         user = await tx.prepare("SELECT id, name, email, role FROM users WHERE email=?").get(profile.email);
+        if (user && intent === "customer" && user.role !== "customer") {
+          throw new Error("Owner accounts must sign in from the admin page.");
+        }
         if (user) {
           await tx.prepare("UPDATE users SET email_verified=TRUE WHERE id=?").run(user.id);
         } else {
@@ -757,6 +845,9 @@ async function createApp(options = {}) {
       if (user.email.toLowerCase() !== profile.email) {
         throw new Error("The verified provider email does not match the linked account.");
       }
+      if (intent === "customer" && user.role !== "customer") {
+        throw new Error("Owner accounts must sign in from the admin page.");
+      }
       await tx.prepare("UPDATE users SET email_verified=TRUE WHERE id=?").run(user.id);
       if (intent === "owner" && user.role !== "owner") {
         throw new Error("This provider account does not have owner access.");
@@ -771,55 +862,65 @@ async function createApp(options = {}) {
     res.json({ enabled:true, config:firebaseWebConfig });
   });
 
-  app.post("/api/auth/firebase/google", authLimiter, async (req, res, next) => {
+  app.post(["/api/auth/firebase/session", "/api/auth/firebase/google"], authLimiter, async (req, res, next) => {
     if (!firebaseAuthEnabled) {
-      return res.status(503).json({ error:"Firebase Google sign-in is not configured." });
+      return res.status(503).json({ error:"Firebase sign-in is not configured." });
     }
 
     const parsed = z.object({
       idToken:z.string().min(100).max(8192),
-      intent:z.enum(["customer", "owner"])
+      intent:z.enum(["customer", "owner"]),
+      name:z.string().trim().min(2).max(60).optional()
     }).safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error:"Invalid Google sign-in request." });
+    if (!parsed.success) return res.status(400).json({ error:"Invalid Firebase sign-in request." });
 
     let decoded;
     try {
       decoded = await firebaseAuthVerifier.verifyIdToken(parsed.data.idToken, firebaseRevocationCheckEnabled);
     } catch (error) {
-      console.error("Firebase Google token verification failed.", error?.code || "token rejected");
-      return res.status(401).json({ error:"Google sign-in could not be verified. Please try again." });
+      console.error("Firebase token verification failed.", error?.code || "token rejected");
+      return res.status(401).json({ error:"Firebase sign-in could not be verified. Please try again." });
     }
 
-    if (decoded.firebase?.sign_in_provider !== "google.com"
+    const signInProvider = decoded.firebase?.sign_in_provider;
+    if (!["google.com", "password"].includes(signInProvider)
       || decoded.email_verified !== true
       || typeof decoded.email !== "string"
       || typeof decoded.uid !== "string") {
-      return res.status(401).json({ error:"Use a verified Google account to sign in." });
+      return res.status(401).json({ error:"Verify your email address before signing in." });
+    }
+
+    if (signInProvider === "password" && parsed.data.intent !== "customer") {
+      return res.status(403).json({ error:"Password-based Firebase sign-in is available for customer accounts only." });
     }
 
     const identities = decoded.firebase.identities?.["google.com"];
-    const googleId = Array.isArray(identities) && typeof identities[0] === "string"
-      ? identities[0]
+    const providerId = signInProvider === "google.com"
+      ? Array.isArray(identities) && typeof identities[0] === "string" ? identities[0] : decoded.uid
       : decoded.uid;
-    const profileName = typeof decoded.name === "string" ? decoded.name.trim().slice(0, 60) : "";
+    const tokenName = typeof decoded.name === "string" ? decoded.name.trim() : "";
+    const profileName = tokenName.length >= 2 ? tokenName : parsed.data.name;
     const profile = {
-      providerId:googleId,
+      providerId,
       email:decoded.email.trim().toLowerCase(),
       emailVerified:true,
-      name:profileName.length >= 2 ? profileName : "Google User"
+      name:profileName || (signInProvider === "google.com" ? "Google User" : "Jaini Food Customer")
     };
 
     let user;
     try {
-      user = await authenticateOAuth("google", profile, parsed.data.intent);
+      user = await authenticateOAuth(signInProvider === "google.com" ? "google" : "firebase-password", profile, parsed.data.intent);
     } catch (error) {
       if (error.message === "No owner account matches this provider email."
         || error.message === "This provider account does not have owner access.") {
         return res.status(403).json({ error:"This Google account does not have owner access." });
       }
+      if (error.message === "Owner accounts must sign in from the admin page.") {
+        return res.status(403).json({ error:error.message });
+      }
       if (error.message === "This provider identity is already linked."
         || error.message === "The verified provider email does not match the linked account.") {
-        return res.status(409).json({ error:"This Google account is linked to a different account." });
+        return res.status(409).json({ error:"This Firebase account is linked to a different account." });
       }
       return next(error);
     }

@@ -78,22 +78,22 @@ The owner account is created from `OWNER_EMAIL` and `OWNER_PASSWORD`. It can sig
 - Update order statuses
 - Confirm or cancel reservation requests
 
-Additional admin accounts can be created from the protected **Team** section in `/admin` by a signed-in owner. Public admin registration is disabled; the initial owner is provisioned from `OWNER_EMAIL` and `OWNER_PASSWORD`. Customer and admin login pages support Firebase Google sign-in, a legacy Google OAuth fallback, and GitHub OAuth.
+Additional admin accounts can be created from the protected **Team** section in `/admin` by a signed-in owner. Public admin registration is disabled; the initial owner is provisioned from `OWNER_EMAIL` and `OWNER_PASSWORD`. Customer and admin login pages support Firebase Google sign-in, customer email/password authentication, a legacy Google OAuth fallback, and GitHub OAuth.
 
 ### OAuth and password recovery configuration
 
 Set these variables in the Render web service's **Environment** settings, then redeploy:
 
-- Firebase Google sign-in: create a Firebase project, register a web app, and enable **Google** under **Authentication → Sign-in method**. Add `localhost` and `jaini-food.onrender.com` to Firebase Authentication's authorized domains. Set `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID`, `FIREBASE_STORAGE_BUCKET`, `FIREBASE_MESSAGING_SENDER_ID`, and `FIREBASE_APP_ID` from the web app configuration. Set `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY` from a service-account key for that same project in Render; keep the private key only in server environment settings. Literal `\n` sequences in `FIREBASE_PRIVATE_KEY` are converted to newlines.
+- Firebase customer sign-in and registration: enable **Email/Password** and **Google** under **Authentication → Sign-in method**. Add `localhost` and `jaini-food.onrender.com` to Firebase Authentication's authorized domains. The six public web-app settings are already configured in `render.yaml` and `wrangler.jsonc`. The server validates ID tokens with Firebase's `accounts:lookup` endpoint; an Admin service-account key is not required. If `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY` are configured, the Admin SDK is used instead.
 - Legacy Google OAuth fallback (optional): `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Set its authorized redirect URI to `https://jaini-food.onrender.com/api/auth/oauth/google/callback`.
 - GitHub OAuth: `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. Set the authorization callback URL to `https://jaini-food.onrender.com/api/auth/oauth/github/callback`.
 - Gmail login verification and password-reset email: `GMAIL_USER` to the full Gmail address, `GMAIL_APP_PASSWORD` to a Google App Password (not the Gmail account password), and `MAIL_FROM` to a sender using that same Gmail address. SMTP uses `smtp.gmail.com:587` with TLS. Keep `EMAIL_OTP_REQUIRED=true` in production.
 
-The browser uses Firebase Authentication's Google provider and sends its ID token to the server over HTTPS. The server verifies the token before creating the app's own session; Google sign-in is restricted to verified Google emails. Production verifies revocation state with Firebase Admin credentials. Local development can verify token signatures using Firebase public keys without a service-account key, but does not check revocation. Firebase's public web API key is not a service-account credential. Never put the service-account private key in browser code or commit it. The Firebase account is linked to a Jaini Food account by its verified email; owner sign-in still requires an existing owner account.
+The browser uses Firebase Authentication for Google and customer email/password sign-in. Customer signup sends Firebase's email-verification link; a verified Firebase ID token is exchanged for the app's own session over HTTPS. The backend checks the ID token with Firebase, including its project, identity, expiry, email verification, and revocation timestamp. Customer identities link to an existing Jaini Food account only by verified email. Owner login remains separate and requires an existing owner account. Firebase's web API key is public configuration, not a service-account credential.
 
-Customer registration, owner-authorized admin creation, and customer/owner password login require a 6-digit email code. Codes expire in 5 minutes, are single-use, allow at most 5 attempts, and can be resent after 60 seconds. A new customer session is not created until its registration or login code is verified; an existing owner remains signed in while verifying an added admin's email. Verified Firebase Google sign-in and GitHub sign-in do not require a second email code.
+Customer email/password registration uses Firebase's verified-email flow, so customer signup, sign-in, and password reset do not require SMTP credentials. Owner password login and owner-authorized admin creation still use a 6-digit email code; those features require Gmail/SMTP configuration. Codes expire in 5 minutes, are single-use, allow at most 5 attempts, and can be resent after 60 seconds.
 
-Firebase Google sign-in requires the web configuration and Google provider enabled in Firebase Authentication. Production also requires the Firebase Admin service-account credentials for revocation checking. The legacy OAuth login returns an unavailable response until its provider credentials are configured. Login verification and password reset return explicit configuration errors until Gmail credentials are present. Enable 2-Step Verification in Google Account security to create an App Password. Never commit Firebase service-account keys, OAuth secrets, or email app passwords.
+Firebase sign-in becomes available after enabling its providers in Firebase Console and deploying the web configuration. The legacy OAuth login returns an unavailable response until its provider credentials are configured. Owner email verification returns an explicit configuration error until Gmail credentials are present. Enable 2-Step Verification in Google Account security to create an App Password. Never commit Firebase service-account keys, OAuth secrets, or email app passwords.
 
 Customer registration always creates a `customer` role. Privileged roles cannot be assigned by a customer.
 
@@ -107,6 +107,7 @@ Customer registration always creates a `customer` role. Privileged roles cannot 
 - `POST /api/auth/register`
 - `POST /api/auth/login`
 - `GET /api/auth/firebase/config`
+- `POST /api/auth/firebase/session`
 - `GET /api/auth/oauth/config`
 - `POST /api/auth/firebase/google`
 - `POST /api/auth/verify-email-otp`
